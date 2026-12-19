@@ -7,6 +7,8 @@ const pluginSchema = "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json
 const repositoryUrl = "https://github.com/UtopikPrompt/aro-canvas-for-copilot";
 const extensionRoot = "com.github.copilot/extensions";
 const canvasId = "aro-agent-monitor";
+const canvasIcon = "./icon.png";
+const pluginIcon = "./com.github.copilot/icon.png";
 const failures = [];
 
 function readJson(file) {
@@ -80,6 +82,9 @@ if (
 ) {
   failures.push("plugin.json must declare the com.github.copilot extension.");
 }
+if (manifest.extensions?.["com.github.copilot"]?.icon !== pluginIcon) {
+  failures.push(`plugin.json must set the com.github.copilot icon to ${pluginIcon}.`);
+}
 for (const key of Object.keys(manifest)) {
   if (!allowedManifestKeys.has(key)) failures.push(`Unsupported plugin.json field: ${key}`);
 }
@@ -109,6 +114,7 @@ for (const file of [
   "scripts/semver.mjs",
   "scripts/validate.mjs",
   "scripts/sync-release-version.mjs",
+  "com.github.copilot/icon.png",
 ]) {
   requireFile(file);
 }
@@ -132,6 +138,7 @@ if (!fs.existsSync(extensionRoot) || !fs.statSync(extensionRoot).isDirectory()) 
 
     requireFile(modulePath);
     requireFile(runtimePath);
+    requireFile(path.join(directory, "icon.png"));
     requireFile(path.join(directory, "assets", "index.html"));
     requireFile(path.join(directory, "assets", "styles.css"));
     requireFile(path.join(directory, "assets", "app.js"));
@@ -158,6 +165,9 @@ if (!fs.existsSync(extensionRoot) || !fs.statSync(extensionRoot).isDirectory()) 
       }
       if (typeof canvas.description !== "string" || canvas.description.trim() === "") {
         failures.push(`Canvas ${canvas.id} requires a description.`);
+      }
+      if (canvas.icon !== canvasIcon) {
+        failures.push(`Canvas ${canvas.id} must set icon to ${canvasIcon}.`);
       }
       if (!Array.isArray(canvas.actions)) {
         failures.push(`Canvas ${canvas.id} must declare an actions array.`);

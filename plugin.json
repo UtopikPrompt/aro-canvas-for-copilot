@@ -11,6 +11,8 @@
     "monitor"
   ],
   "extensions": {
-    "com.github.copilot": {}
+    "com.github.copilot": {
+      "icon": "./com.github.copilot/icon.png"
+    }
   }
 }

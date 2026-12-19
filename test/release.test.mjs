@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import test from "node:test";
 import {
   compareSemver,
@@ -49,5 +49,37 @@ test("release workflow publishes the branch and tag in one atomic push", async (
   assert.match(
     workflow,
     /git push --atomic origin \\\s*"HEAD:refs\/heads\/\$RELEASE_BRANCH" \\\s*"refs\/tags\/v\$RELEASE_VERSION:refs\/tags\/v\$RELEASE_VERSION"/,
+  );
+});
+
+test("plugin and canvas advertise discoverable icons", async () => {
+  const plugin = JSON.parse(
+    await readFile(new URL("../plugin.json", import.meta.url), "utf8"),
+  );
+  const declaration = JSON.parse(
+    await readFile(
+      new URL(
+        "../com.github.copilot/extensions/aro-agent-monitor/extension.json",
+        import.meta.url,
+      ),
+      "utf8",
+    ),
+  );
+
+  assert.equal(
+    plugin.extensions?.["com.github.copilot"]?.icon,
+    "./com.github.copilot/icon.png",
+  );
+  assert.equal(declaration.canvases?.[0]?.icon, "./icon.png");
+  assert.ok((await stat(new URL("../com.github.copilot/icon.png", import.meta.url))).size > 0);
+  assert.ok(
+    (
+      await stat(
+        new URL(
+          "../com.github.copilot/extensions/aro-agent-monitor/icon.png",
+          import.meta.url,
+        ),
+      )
+    ).size > 0,
   );
 });

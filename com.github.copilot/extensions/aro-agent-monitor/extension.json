@@ -6,6 +6,7 @@
       "id": "aro-agent-monitor",
       "displayName": "Aro Agent Monitor",
       "description": "Shows running agents from session events and validated status reports.",
+      "icon": "./icon.png",
       "actions": [
         {
           "name": "update_agent_status",
