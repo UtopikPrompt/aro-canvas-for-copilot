@@ -1,0 +1,138 @@
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: SemVer version (optional; patch-bumps when omitted)
+        required: false
+        type: string
+      branch:
+        description: Branch to release from
+        required: false
+        type: string
+        default: main
+
+permissions:
+  contents: write
+
+env:
+  RELEASE_BRANCH: ${{ inputs.branch || 'main' }}
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.RELEASE_BRANCH }}
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Require a clean source checkout
+        run: |
+          if [ -n "$(git status --porcelain --untracked-files=all)" ]; then
+            echo "Release checkout is dirty before version synchronization." >&2
+            git status --short
+            exit 1
+          fi
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Test and validate source
+        run: |
+          npm test
+          npm run validate
+
+      - name: Resolve release version
+        env:
+          VERSION_INPUT: ${{ inputs.version }}
+        run: |
+          if [ -n "$VERSION_INPUT" ]; then
+            echo "RELEASE_VERSION=$VERSION_INPUT" >> "$GITHUB_ENV"
+          else
+            node --input-type=module <<'NODE'
+            import fs from "node:fs";
+            import { patchBump } from "./scripts/semver.mjs";
+            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+            const next = patchBump(pkg.version);
+            fs.appendFileSync(process.env.GITHUB_ENV, `RELEASE_VERSION=${next}\n`);
+            console.log(`Release patch-bump: ${pkg.version} -> ${next}`);
+          NODE
+          fi
+
+      - name: Validate version and reject existing tag
+        run: |
+          RELEASE_VERSION="$RELEASE_VERSION" node --input-type=module -e \
+            'import { parseSemver } from "./scripts/semver.mjs"; parseSemver(process.env.RELEASE_VERSION);'
+          if git rev-parse --verify "refs/tags/v$RELEASE_VERSION" >/dev/null 2>&1; then
+            echo "Local tag v$RELEASE_VERSION already exists." >&2
+            exit 1
+          fi
+          if git ls-remote --exit-code --tags origin "refs/tags/v$RELEASE_VERSION" >/dev/null 2>&1; then
+            echo "Remote tag v$RELEASE_VERSION already exists." >&2
+            exit 1
+          fi
+
+      - name: Sync release version
+        run: RELEASE_TAG="v$RELEASE_VERSION" npm run sync-release
+
+      - name: Validate release version
+        env:
+          RELEASE_TAG: v${{ env.RELEASE_VERSION }}
+        run: |
+          npm test
+          npm run validate
+
+      - name: Commit only allowed manifest changes
+        run: |
+          allowed='^(package\.json|package-lock\.json|plugin\.json)$'
+          while IFS= read -r file; do
+            if ! [[ "$file" =~ $allowed ]]; then
+              echo "Unexpected release change: $file" >&2
+              exit 1
+            fi
+          done < <(git status --porcelain | sed -E 's/^.. //')
+
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add package.json package-lock.json plugin.json
+          if git diff --cached --quiet; then
+            echo "Version manifests already contain v$RELEASE_VERSION; no version commit is needed."
+          else
+            staged=$(git diff --cached --name-only)
+            if [ -n "$(printf '%s\n' "$staged" | grep -Ev "$allowed")" ]; then
+              echo "Unexpected staged release change." >&2
+              exit 1
+            fi
+            git commit -m "chore: release v$RELEASE_VERSION"
+          fi
+
+      - name: Push branch and tag
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          git tag "v$RELEASE_VERSION"
+          git push --atomic origin \
+            "HEAD:refs/heads/$RELEASE_BRANCH" \
+            "refs/tags/v$RELEASE_VERSION:refs/tags/v$RELEASE_VERSION"
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "v$RELEASE_VERSION" \
+            --target "$RELEASE_BRANCH" \
+            --title "v$RELEASE_VERSION" \
+            --generate-notes

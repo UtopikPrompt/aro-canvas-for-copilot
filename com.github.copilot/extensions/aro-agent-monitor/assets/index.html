@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Aro Agent Monitor</title>
+    <link rel="stylesheet" href="/styles.css" />
+    <script src="/app.js" type="module"></script>
+  </head>
+  <body>
+    <main>
+      <header class="page-header">
+        <div>
+          <p class="eyebrow">Session activity</p>
+          <h1>Aro Agent Monitor</h1>
+        </div>
+        <div class="running-summary" aria-live="polite">
+          <strong id="running-count">0</strong>
+          <span>running</span>
+        </div>
+      </header>
+
+      <aside class="notice" aria-label="Live data limitation">
+        <strong>Live event view</strong>
+        <p id="limitation"></p>
+      </aside>
+
+      <section aria-labelledby="agents-heading">
+        <div class="section-heading">
+          <h2 id="agents-heading">Agents</h2>
+          <span id="updated-at" class="updated-at"></span>
+        </div>
+        <p id="empty-state">Waiting for agent events or status reports.</p>
+        <ul id="agent-list" class="agent-list" aria-live="polite"></ul>
+      </section>
+
+      <details class="report-panel">
+        <summary>Report agent status</summary>
+        <form id="status-form">
+          <div class="field-grid">
+            <label>
+              Agent ID
+              <input name="agentId" maxlength="128" required autocomplete="off" />
+            </label>
+            <label>
+              Name
+              <input name="name" maxlength="120" required autocomplete="off" />
+            </label>
+            <label>
+              Status
+              <select name="status" required>
+                <option value="running">Running</option>
+                <option value="idle">Idle</option>
+                <option value="completed">Completed</option>
+                <option value="failed">Failed</option>
+                <option value="cancelled">Cancelled</option>
+              </select>
+            </label>
+            <label>
+              Model
+              <input name="model" maxlength="160" autocomplete="off" />
+            </label>
+          </div>
+          <label>
+            Task
+            <textarea name="task" maxlength="500" rows="2"></textarea>
+          </label>
+          <label>
+            Detail
+            <textarea name="detail" maxlength="500" rows="2"></textarea>
+          </label>
+          <div class="form-actions">
+            <button type="submit">Update status</button>
+            <span id="form-message" role="status"></span>
+          </div>
+        </form>
+      </details>
+    </main>
+  </body>
+</html>

@@ -1,0 +1,233 @@
+import fs from "node:fs";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+import { isExactSemver } from "./semver.mjs";
+
+const pluginSchema = "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json";
+const repositoryUrl = "https://github.com/UtopikPrompt/aro-canvas-for-copilot";
+const extensionRoot = "com.github.copilot/extensions";
+const canvasId = "aro-agent-monitor";
+const failures = [];
+
+function readJson(file) {
+  try {
+    return JSON.parse(fs.readFileSync(file, "utf8"));
+  } catch (error) {
+    failures.push(`${file} is not valid JSON: ${error.message}`);
+    return {};
+  }
+}
+
+function requireFile(file) {
+  if (!fs.existsSync(file) || !fs.statSync(file).isFile()) failures.push(`Missing required file: ${file}`);
+}
+
+const manifest = readJson("plugin.json");
+const packageManifest = readJson("package.json");
+const packageLock = readJson("package-lock.json");
+
+for (const [label, version] of [
+  ["plugin.json", manifest.version],
+  ["package.json", packageManifest.version],
+  ["package-lock.json", packageLock.version],
+  ["package-lock.json root package", packageLock.packages?.[""]?.version],
+]) {
+  if (!isExactSemver(version)) failures.push(`${label} version must be exact SemVer.`);
+}
+
+if (
+  manifest.version !== packageManifest.version ||
+  packageManifest.version !== packageLock.version ||
+  packageLock.packages?.[""]?.version !== packageManifest.version
+) {
+  failures.push("package.json, package-lock.json, and plugin.json versions must match.");
+}
+
+const allowedManifestKeys = new Set([
+  "$schema",
+  "name",
+  "version",
+  "description",
+  "author",
+  "homepage",
+  "repository",
+  "license",
+  "keywords",
+  "extensions",
+]);
+
+if (manifest.$schema !== pluginSchema) failures.push(`plugin.json must use ${pluginSchema}`);
+if (manifest.name !== canvasId) failures.push(`plugin.json name must be ${canvasId}`);
+if (
+  !/^(?!.*(?:--|\.\.))[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/.test(manifest.name ?? "")
+) {
+  failures.push("plugin.json name does not satisfy Agent Plugins 1.0 constraints.");
+}
+if (typeof manifest.description !== "string" || manifest.description.trim() === "") {
+  failures.push("plugin.json requires a non-empty description.");
+}
+if (manifest.repository !== repositoryUrl) {
+  failures.push(`plugin.json repository must be ${repositoryUrl}.`);
+}
+if (
+  !manifest.extensions ||
+  typeof manifest.extensions !== "object" ||
+  Array.isArray(manifest.extensions) ||
+  !Object.hasOwn(manifest.extensions, "com.github.copilot") ||
+  !manifest.extensions["com.github.copilot"] ||
+  typeof manifest.extensions["com.github.copilot"] !== "object" ||
+  Array.isArray(manifest.extensions["com.github.copilot"])
+) {
+  failures.push("plugin.json must declare the com.github.copilot extension.");
+}
+for (const key of Object.keys(manifest)) {
+  if (!allowedManifestKeys.has(key)) failures.push(`Unsupported plugin.json field: ${key}`);
+}
+
+if (packageManifest.name !== "aro-canvas-for-copilot") {
+  failures.push("package.json name must be aro-canvas-for-copilot.");
+}
+if (
+  packageManifest.repository?.url !== `${repositoryUrl}.git` &&
+  packageManifest.repository?.url !== repositoryUrl
+) {
+  failures.push(`package.json repository must identify ${repositoryUrl}.`);
+}
+if (packageManifest.private !== true) failures.push("package.json must remain private.");
+if (Object.keys(packageManifest.dependencies ?? {}).length > 0) {
+  failures.push("This validation toolchain must not add runtime dependencies.");
+}
+if (process.env.RELEASE_TAG && process.env.RELEASE_TAG !== `v${manifest.version}`) {
+  failures.push(`Release tag ${process.env.RELEASE_TAG} must exactly match v${manifest.version}.`);
+}
+
+for (const file of [
+  "README.md",
+  "plugin.json",
+  "package.json",
+  "package-lock.json",
+  "scripts/semver.mjs",
+  "scripts/validate.mjs",
+  "scripts/sync-release-version.mjs",
+]) {
+  requireFile(file);
+}
+
+if (!fs.existsSync(extensionRoot) || !fs.statSync(extensionRoot).isDirectory()) {
+  failures.push(`Missing extension directory: ${extensionRoot}`);
+} else {
+  const extensionDirectories = fs
+    .readdirSync(extensionRoot, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => path.join(extensionRoot, entry.name));
+  const canvasIds = new Set();
+
+  if (extensionDirectories.length === 0) failures.push(`No SDK extensions found in ${extensionRoot}.`);
+
+  for (const directory of extensionDirectories) {
+    const declarationPath = path.join(directory, "extension.json");
+    const modulePath = path.join(directory, "extension.mjs");
+    const runtimePath = path.join(directory, "runtime.js");
+    const declaration = readJson(declarationPath);
+
+    requireFile(modulePath);
+    requireFile(runtimePath);
+    requireFile(path.join(directory, "assets", "index.html"));
+    requireFile(path.join(directory, "assets", "styles.css"));
+    requireFile(path.join(directory, "assets", "app.js"));
+
+    if (declaration.version !== 1) failures.push(`${declarationPath} version must be 1.`);
+    if (declaration.initialization !== "module") {
+      failures.push(`${declarationPath} initialization must be module.`);
+    }
+    if (!Array.isArray(declaration.canvases) || declaration.canvases.length === 0) {
+      failures.push(`${declarationPath} must declare at least one canvas.`);
+      continue;
+    }
+
+    for (const canvas of declaration.canvases) {
+      if (typeof canvas.id !== "string" || canvas.id.trim() === "") {
+        failures.push(`${declarationPath} has a canvas with a missing id.`);
+        continue;
+      }
+      if (canvasIds.has(canvas.id)) failures.push(`Duplicate canvas id: ${canvas.id}`);
+      canvasIds.add(canvas.id);
+      if (canvas.id !== canvasId) failures.push(`Expected canvas id ${canvasId}, got ${canvas.id}.`);
+      if (typeof canvas.displayName !== "string" || canvas.displayName.trim() === "") {
+        failures.push(`Canvas ${canvas.id} requires a displayName.`);
+      }
+      if (typeof canvas.description !== "string" || canvas.description.trim() === "") {
+        failures.push(`Canvas ${canvas.id} requires a description.`);
+      }
+      if (!Array.isArray(canvas.actions)) {
+        failures.push(`Canvas ${canvas.id} must declare an actions array.`);
+        continue;
+      }
+
+      const actionNames = new Set();
+      for (const action of canvas.actions) {
+        if (typeof action.name !== "string" || action.name.trim() === "") {
+          failures.push(`Canvas ${canvas.id} has an action with a missing name.`);
+          continue;
+        }
+        if (actionNames.has(action.name)) {
+          failures.push(`Canvas ${canvas.id} has duplicate action name ${action.name}.`);
+        }
+        actionNames.add(action.name);
+        if (typeof action.description !== "string" || action.description.trim() === "") {
+          failures.push(`Canvas ${canvas.id} action ${action.name} requires a description.`);
+        }
+        if (
+          action.inputSchema !== undefined &&
+          (!action.inputSchema ||
+            typeof action.inputSchema !== "object" ||
+            Array.isArray(action.inputSchema))
+        ) {
+          failures.push(`Canvas ${canvas.id} action ${action.name} inputSchema must be an object.`);
+        }
+      }
+    }
+
+    if (fs.existsSync(modulePath)) {
+      const moduleSource = fs.readFileSync(modulePath, "utf8");
+      if (!/bindCanvasDeclarations\s*\(/.test(moduleSource) || !/joinSession\s*\(/.test(moduleSource)) {
+        failures.push(`${modulePath} must bind declared actions and join the SDK session.`);
+      }
+    }
+
+    if (fs.existsSync(runtimePath) && Array.isArray(declaration.canvases)) {
+      try {
+        const runtimeModule = await import(pathToFileURL(path.resolve(runtimePath)).href);
+        class TestCanvasError extends Error {}
+        const runtime = runtimeModule.createCanvasRuntime({
+          AgentMonitor: class {},
+          MonitorServer: class {},
+          CanvasError: TestCanvasError,
+        });
+        const bound = runtimeModule.bindCanvasDeclarations({
+          canvases: declaration.canvases,
+          createCanvas: (canvas) => canvas,
+          runtime,
+        });
+        for (const canvas of bound) {
+          for (const action of canvas.actions ?? []) {
+            if (action.handler !== runtime.actionHandlers[action.name]) {
+              failures.push(`Action ${canvas.id}.${action.name} is not bound to its runtime handler.`);
+            }
+          }
+        }
+      } catch (error) {
+        failures.push(`Unable to bind actions from ${runtimePath}: ${error.message}`);
+      }
+    }
+  }
+
+  if (!canvasIds.has(canvasId)) failures.push(`No ${canvasId} canvas declaration was found.`);
+}
+
+if (failures.length > 0) {
+  for (const failure of failures) console.error(`- ${failure}`);
+  process.exit(1);
+}
+
+console.log(`Validated plugin ${manifest.version} and the ${canvasId} canvas extension.`);

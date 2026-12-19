@@ -1,0 +1,16 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "aro-agent-monitor",
+  "version": "0.1.0",
+  "description": "A live Copilot canvas for monitoring session agent activity.",
+  "repository": "https://github.com/UtopikPrompt/aro-canvas-for-copilot",
+  "keywords": [
+    "copilot",
+    "agents",
+    "canvas",
+    "monitor"
+  ],
+  "extensions": {
+    "com.github.copilot": {}
+  }
+}
