@@ -11,6 +11,16 @@ import {
   bindCanvasDeclarations,
   createCanvasRuntime,
 } from '../com.github.copilot/extensions/aro-agent-monitor/runtime.js';
+import {
+  assignDeskSlots,
+  hashAgentId,
+  statusPresentation,
+} from '../com.github.copilot/extensions/aro-agent-monitor/assets/office.js';
+import {
+  advanceUpdateOrder,
+  EMPTY_UPDATE_ORDER,
+  focusScrollBehavior,
+} from '../com.github.copilot/extensions/aro-agent-monitor/assets/ui-state.js';
 
 class TestCanvasError extends Error {
   constructor(code, message) {
@@ -53,6 +63,42 @@ test('monitor tracks reported state without pretending a registry exists', () =>
   assert.equal(snapshot.runningCount, 1);
   assert.equal(snapshot.agents[0].source, 'reported');
   assert.match(snapshot.limitation, /no authoritative live-agent registry/i);
+});
+
+test('workflow office maps agent states and desk positions deterministically', () => {
+  assert.equal(hashAgentId('worker-1'), hashAgentId('worker-1'));
+  assert.notEqual(hashAgentId('worker-1'), hashAgentId('worker-2'));
+  const ids = ['worker-c', 'worker-a', 'worker-b'];
+  const first = assignDeskSlots(ids, 8);
+  const second = assignDeskSlots([...ids].reverse(), 8);
+  assert.deepEqual([...first], [...second]);
+  assert.equal(new Set(first.values()).size, ids.length);
+  assert.deepEqual(statusPresentation('running'), {
+    label: 'Running',
+    color: '#50f6d1',
+    action: 'working',
+  });
+  assert.equal(statusPresentation('unknown').label, 'Idle');
+});
+
+test('monitor UI accepts state updates in timestamp and local sequence order', () => {
+  const initial = { updatedAt: '2026-01-01T00:00:00.000Z', agents: [] };
+  const newer = { updatedAt: '2026-01-01T00:00:01.000Z', agents: [] };
+
+  const initialFirst = advanceUpdateOrder(EMPTY_UPDATE_ORDER, initial, 1);
+  assert.notEqual(initialFirst, EMPTY_UPDATE_ORDER);
+  const laterSse = advanceUpdateOrder(initialFirst, newer, 2);
+  assert.notEqual(laterSse, initialFirst);
+
+  const sseFirst = advanceUpdateOrder(EMPTY_UPDATE_ORDER, newer, 2);
+  assert.equal(advanceUpdateOrder(sseFirst, initial, 1), sseFirst);
+  assert.equal(advanceUpdateOrder(sseFirst, newer, 2), sseFirst);
+  assert.notEqual(advanceUpdateOrder(sseFirst, newer, 3), sseFirst);
+});
+
+test('monitor focus scrolling respects reduced motion', () => {
+  assert.equal(focusScrollBehavior(true), 'auto');
+  assert.equal(focusScrollBehavior(false), 'smooth');
 });
 
 test('session attachment failure is cleaned up and opening can be retried', async () => {
@@ -281,6 +327,12 @@ test('ephemeral server validates status input and serves the UI', async () => {
     const page = await fetch(url);
     assert.equal(page.status, 200);
     assert.match(await page.text(), /Aro Agent Monitor/);
+    const officeModule = await fetch(new URL('/office.js', url));
+    assert.equal(officeModule.status, 200);
+    assert.match(await officeModule.text(), /export class WorkflowOffice/);
+    const uiStateModule = await fetch(new URL('/ui-state.js', url));
+    assert.equal(uiStateModule.status, 200);
+    assert.match(await uiStateModule.text(), /advanceUpdateOrder/);
 
     const invalid = await fetch(new URL('/api/status', url), {
       method: 'POST',

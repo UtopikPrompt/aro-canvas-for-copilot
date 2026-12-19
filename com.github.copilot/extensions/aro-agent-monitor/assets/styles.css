@@ -80,6 +80,115 @@ h2 {
   margin: 0.35rem 0 0;
 }
 
+.notice-note {
+  color: GrayText;
+  font-size: 0.84rem;
+}
+
+.office-panel {
+  overflow: hidden;
+  margin-block: 1.25rem;
+  border: 1px solid #315d67;
+  border-radius: 0.85rem;
+  background:
+    radial-gradient(circle at 50% 0%, #1d3943 0%, transparent 42%),
+    #07111a;
+  color: #eef5fa;
+  box-shadow: 0 1rem 3rem color-mix(in srgb, #001018 65%, transparent);
+}
+
+.office-heading {
+  padding: 1rem 1.1rem 0.9rem;
+  border-bottom: 1px solid #294d59;
+  background: linear-gradient(90deg, #10212c, #162f39 55%, #10212c);
+}
+
+.office-heading h2 {
+  color: #f5f9fc;
+}
+
+.office-heading .eyebrow {
+  color: #65f0d6;
+}
+
+.office-summary {
+  color: #b8c8d8;
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 0.78rem;
+  text-align: right;
+}
+
+.canvas-wrap {
+  position: relative;
+  overflow: hidden;
+  width: 100%;
+  background: #15202c;
+}
+
+#office-canvas {
+  display: block;
+  width: 100%;
+  aspect-ratio: 5 / 3;
+  cursor: pointer;
+}
+
+.office-instructions {
+  margin: 0;
+  padding: 0.7rem 1rem;
+  border-block: 1px solid #334352;
+  color: #aebdca;
+  font-size: 0.8rem;
+}
+
+.office-agent-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  min-height: 3.5rem;
+  padding: 0.75rem;
+}
+
+.office-agent-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-height: 2.25rem;
+  padding: 0.45rem 0.7rem;
+  border-color: #315d67;
+  background: linear-gradient(135deg, #142d37, #10212c);
+  color: #edf4f8;
+  text-align: left;
+}
+
+.office-agent-button[aria-pressed="true"] {
+  border-color: #65f0d6;
+  box-shadow: 0 0 0 1px #65f0d6, 0 0 12px #43e7cd33;
+}
+
+.status-dot {
+  width: 0.6rem;
+  height: 0.6rem;
+  flex: 0 0 auto;
+  background: #6f7ee8;
+  box-shadow: 0 0 0 2px #101923;
+}
+
+.office-agent-button[data-status="running"] .status-dot {
+  background: #50f6d1;
+}
+
+.office-agent-button[data-status="completed"] .status-dot {
+  background: #72ff9d;
+}
+
+.office-agent-button[data-status="failed"] .status-dot {
+  background: #ff668c;
+}
+
+.office-agent-button[data-status="cancelled"] .status-dot {
+  background: #ffc766;
+}
+
 .updated-at {
   color: GrayText;
   font-size: 0.82rem;
@@ -99,6 +208,11 @@ h2 {
   border: 1px solid color-mix(in srgb, GrayText 50%, transparent);
   border-left: 0.3rem solid GrayText;
   border-radius: 0.65rem;
+}
+
+.agent-card.is-selected {
+  border-color: Highlight;
+  box-shadow: 0 0 0 2px color-mix(in srgb, Highlight 35%, transparent);
 }
 
 .agent-card[data-status="running"] {
@@ -122,6 +236,22 @@ h2 {
 
 .agent-title h3 {
   margin: 0;
+}
+
+.agent-focus {
+  min-height: auto;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: CanvasText;
+  font: inherit;
+  font-weight: 700;
+  text-align: left;
+}
+
+.agent-focus:hover {
+  text-decoration: underline;
 }
 
 .status {
@@ -198,5 +328,30 @@ summary {
 
   .running-summary {
     width: 100%;
+  }
+
+  .office-heading {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .office-summary {
+    text-align: left;
+  }
+
+  .office-agent-controls {
+    display: grid;
+  }
+
+  .office-agent-button {
+    width: 100%;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto !important;
   }
 }

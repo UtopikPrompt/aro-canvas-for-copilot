@@ -303,6 +303,8 @@ export class MonitorServer {
       ['index.html', 'index.html'],
       ['styles.css', 'styles.css'],
       ['app.js', 'app.js'],
+      ['office.js', 'office.js'],
+      ['ui-state.js', 'ui-state.js'],
     ]);
     const fileName = files.get(relative);
     if (!fileName) {
