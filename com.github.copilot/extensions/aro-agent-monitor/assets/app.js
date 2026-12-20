@@ -31,6 +31,19 @@ function timeLabel(value) {
   return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
 }
 
+function compactCardActivity(value, maxLength = 180) {
+  if (typeof value !== 'string') return '';
+  const text = value
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/[*_`[\]#>-]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!text) return '';
+  return text.length > maxLength
+    ? `${text.slice(0, maxLength - 1).trim()}…`
+    : text;
+}
+
 function appendText(parent, tag, text, className) {
   if (!text) return;
   const element = document.createElement(tag);
@@ -63,8 +76,21 @@ function selectAgent(agentId, { focus = false } = {}) {
 
 function renderOfficeControls(agents) {
   officeControls.replaceChildren();
+  const nameCounts = new Map();
+  for (const agent of agents) {
+    const name = String(agent.name || agent.agentId || 'Agent')
+      .replace(/^\s*Aro\s*[·|:—-]\s*/i, '')
+      .trim();
+    nameCounts.set(name, (nameCounts.get(name) || 0) + 1);
+  }
   for (const agent of agents) {
     const presentation = statusPresentation(agent.status);
+    const baseName = String(agent.name || agent.agentId || 'Agent')
+      .replace(/^\s*Aro\s*[·|:—-]\s*/i, '')
+      .trim();
+    const labelName = nameCounts.get(baseName) > 1
+      ? `${baseName} · ${String(agent.agentId).slice(-4)}`
+      : baseName;
     const button = document.createElement('button');
     button.type = 'button';
     button.className = 'office-agent-button';
@@ -74,13 +100,13 @@ function renderOfficeControls(agents) {
     button.setAttribute('aria-pressed', String(agent.agentId === selectedAgentId));
     button.setAttribute(
       'aria-label',
-      `${agent.name || agent.agentId}, ${agent.role || 'specialist'}, ${presentation.label}. ${agent.task || presentation.action}`,
+      `${labelName}, ${agent.role || 'specialist'}, ${presentation.label}. ${agent.task || presentation.action}`,
     );
     const dot = document.createElement('span');
     dot.className = 'status-dot';
     dot.setAttribute('aria-hidden', 'true');
     const copy = document.createElement('span');
-    copy.textContent = `${agent.name || agent.agentId} — ${presentation.label}`;
+    copy.textContent = `${labelName} — ${presentation.label}`;
     button.append(dot, copy);
     button.addEventListener('click', () => selectAgent(agent.agentId, { focus: true }));
     officeControls.append(button);
@@ -126,6 +152,14 @@ function render(snapshot) {
     ? `No visible agents. ${idleCount} idle agent${idleCount === 1 ? ' is' : 's are'} hidden.`
     : 'Waiting for agent events or status reports.';
 
+  const nameCounts = new Map();
+  for (const agent of visibleAgents) {
+    const name = String(agent.name || agent.agentId || 'Agent')
+      .replace(/^\s*Aro\s*[·|:—-]\s*/i, '')
+      .trim();
+    nameCounts.set(name, (nameCounts.get(name) || 0) + 1);
+  }
+
   for (const agent of visibleAgents) {
     const card = document.createElement('li');
     card.className = 'agent-card';
@@ -138,7 +172,12 @@ function render(snapshot) {
     const focusButton = document.createElement('button');
     focusButton.type = 'button';
     focusButton.className = 'agent-focus';
-    focusButton.textContent = agent.name || agent.agentId;
+    const baseName = String(agent.name || agent.agentId || 'Agent')
+      .replace(/^\s*Aro\s*[·|:—-]\s*/i, '')
+      .trim();
+    focusButton.textContent = nameCounts.get(baseName) > 1
+      ? `${baseName} · ${String(agent.agentId).slice(-4)}`
+      : baseName;
     focusButton.setAttribute('aria-pressed', String(agent.agentId === selectedAgentId));
     focusButton.addEventListener('click', () => selectAgent(agent.agentId));
     heading.append(focusButton);
@@ -146,8 +185,12 @@ function render(snapshot) {
     appendText(title, 'span', agent.status, 'status');
     card.append(title);
 
-    appendText(card, 'p', agent.task, 'agent-detail');
-    appendText(card, 'p', agent.detail, 'agent-detail');
+    const task = compactCardActivity(agent.task, 100);
+    const detail = compactCardActivity(agent.detail, 180);
+    appendText(card, 'p', task, 'agent-detail');
+    if (detail && detail !== task) {
+      appendText(card, 'p', detail, 'agent-detail');
+    }
 
     const metadata = [
       agent.model,

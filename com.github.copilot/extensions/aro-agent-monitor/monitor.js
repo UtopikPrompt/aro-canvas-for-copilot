@@ -27,6 +27,19 @@ function cleanString(value, field, maxLength, { required = false } = {}) {
 
 export class ValidationError extends Error {}
 
+export const TERMINAL_RETENTION_MS = 8000;
+
+export function isTerminalAgentStatus(status) {
+  return status === 'completed' || status === 'failed' || status === 'cancelled';
+}
+
+export function terminalAgentExpired(agent, now = Date.now()) {
+  if (!agent || !isTerminalAgentStatus(agent.status)) return false;
+  const completedAt = Date.parse(agent.completedAt || agent.updatedAt || '');
+  return Number.isFinite(completedAt)
+    && now - completedAt >= TERMINAL_RETENTION_MS;
+}
+
 export function inferAgentRole({ agentId, name } = {}) {
   const identity = `${agentId || ''} ${name || ''}`.trim().toLowerCase();
   if (identity.includes('aro') || identity.includes('coordinator')) {
@@ -40,6 +53,15 @@ export function inferAgentRole({ agentId, name } = {}) {
     return 'judge';
   }
   return 'specialist';
+}
+
+export function normalizeAgentName(value, fallback = 'Agent') {
+  if (typeof value !== 'string') return fallback;
+  return value
+    .replace(/^\s*(?:Aro)\s*[·|:—-]\s*/i, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 120) || fallback;
 }
 
 export function deriveAgentStage(status) {
@@ -68,6 +90,116 @@ export function activityTextFromEvent(event, fallback = 'Working') {
   ];
   const text = candidates.find((value) => typeof value === 'string' && value.trim());
   return text ? text.trim().slice(0, 500) : fallback;
+}
+
+function compactActionTarget(value) {
+  if (typeof value !== 'string') return '';
+  const firstLine = value.split(/\r?\n/, 1)[0]?.trim();
+  const normalized = firstLine.replace(/\\/g, '/');
+  const segments = normalized.split('/').filter(Boolean);
+  return segments.length > 3
+    ? segments.slice(-3).join('/')
+    : normalized;
+}
+
+function compactFileName(value) {
+  if (typeof value !== 'string') return '';
+  const normalized = value.replace(/\\/g, '/');
+  return normalized.split('/').filter(Boolean).pop() || '';
+}
+
+function eventActionInput(event) {
+  const data = event?.data ?? {};
+  for (const value of [
+    data.title,
+    data.label,
+    data.description,
+    data.summary,
+    data.arguments,
+    data.argumentsJson,
+    data.input,
+    data.path,
+    data.file,
+  ]) {
+    if (typeof value === 'string' && value.trim()) return value;
+    if (value && typeof value === 'object') {
+      return JSON.stringify(value);
+    }
+  }
+  return '';
+}
+
+export function actionSummaryFromEvent(event, kind = 'tool-start') {
+  const data = event?.data ?? {};
+  const rawToolName =
+    data.toolName
+    || data.tool
+    || data.name
+    || event?.toolStartName
+    || event?.toolName
+    || '';
+  const toolName = String(rawToolName).replace(/^[^.]+\./, '');
+  const rawInput = eventActionInput(event);
+  let target = '';
+
+  try {
+    if (rawInput.startsWith('{') || rawInput.startsWith('[')) {
+      const parsed = JSON.parse(rawInput);
+      target =
+        parsed.pattern
+        || parsed.path
+        || parsed.file
+        || parsed.filePath
+        || parsed.command
+        || parsed.skill
+        || parsed.skillName
+        || parsed.agent_type
+        || parsed.description
+        || parsed.name
+        || '';
+    } else {
+      target = rawInput;
+    }
+  } catch {
+    target = rawInput;
+  }
+  target = compactActionTarget(String(target).trim());
+
+  const toolKey = toolName.toLowerCase();
+  let action = '';
+  if (toolKey.includes('troubleshoot')) {
+    action = 'Troubleshooting log inspection';
+  } else if (toolKey.includes('upload')) {
+    action = target ? `Uploading ${target}` : 'Uploading files';
+  } else if (toolKey === 'skill' || toolKey.includes('skill')) {
+    action = target ? `Read skill ${target}` : 'Read skill';
+  } else if (toolKey.includes('apply_patch') || toolKey.includes('edit') || toolKey.includes('write')) {
+    action = target ? `Editing ${target}` : 'Editing files';
+  } else if (toolKey.includes('view') || toolKey.includes('read') || toolKey.includes('screenshot')) {
+    action = target ? `Inspecting ${compactFileName(target)}` : 'Inspecting files';
+  } else if (toolKey.includes('rg') || toolKey.includes('search')) {
+    action = target ? `Searching ${target}` : 'Searching code';
+  } else if (toolKey.includes('task') || toolKey.includes('agent')) {
+    action = target ? `Dispatching ${target}` : 'Dispatching agent';
+  } else if (toolKey.includes('skill')) {
+    action = target ? `Loading ${target}` : 'Loading skill';
+  } else if (toolKey.includes('powershell') || toolKey.includes('run') || toolKey.includes('task')) {
+    action = target ? `Running ${target}` : 'Running command';
+  } else if (toolKey.includes('openbrowser') || toolKey.includes('browser') || toolKey.includes('playwright')) {
+    action = 'Using browser';
+  } else {
+    const title = data.title || data.label || data.summary || target;
+    action = typeof title === 'string' && title.trim()
+      ? title.trim().slice(0, 80)
+      : toolName
+        ? `Using ${toolName}`
+        : 'Working';
+  }
+
+  if (kind === 'tool-complete') {
+    return data.success === false ? `Failed: ${action}` : `Finished: ${action}`;
+  }
+  return action;
 }
 
 export function validateStatusInput(input) {
@@ -121,6 +253,8 @@ export class AgentMonitor {
     this.listeners = new Set();
     this.updatedAt = new Date().toISOString();
     this.unsubscribeSession = undefined;
+    this.activeSubagentId = undefined;
+    this.terminalTimers = new Map();
   }
 
   seedCoordinator() {
@@ -158,18 +292,25 @@ export class AgentMonitor {
         const data = event?.data ?? {};
         const agentId = event?.agentId ?? data.toolCallId;
         if (!agentId) return;
+        const name = normalizeAgentName(
+          data.agentDisplayName || data.agentName || 'Agent',
+        );
+        this.activeSubagentId = agentId;
+        const action = name === 'Aro'
+          ? 'Starting coordination'
+          : `Dispatching ${name}`;
         this.#setAgent({
           agentId,
-          name: data.agentDisplayName || data.agentName || 'Agent',
+          name,
           status: 'running',
           role: inferAgentRole({
             agentId,
             name: data.agentDisplayName || data.agentName || 'Agent',
           }),
           stage: 'running',
-          task: activityTextFromEvent(event, 'Working'),
+          task: action,
           model: data.model,
-          detail: data.agentDescription || activityTextFromEvent(event, 'Agent started'),
+          detail: data.agentDescription || action,
           source: 'session-event',
           startedAt: event.timestamp || new Date().toISOString(),
         });
@@ -185,10 +326,17 @@ export class AgentMonitor {
           if (!agentId) return;
           const existing = this.agents.get(agentId);
           const nextStatus = data.cancelled ? 'cancelled' : status;
+          if (this.activeSubagentId === agentId) this.activeSubagentId = undefined;
+          const name = normalizeAgentName(
+            data.agentDisplayName
+            || data.agentName
+            || existing?.name
+            || 'Agent',
+          );
           this.#setAgent({
             ...existing,
             agentId,
-            name: data.agentDisplayName || data.agentName || existing?.name || 'Agent',
+            name,
             status: nextStatus,
             role:
               existing?.role ||
@@ -198,10 +346,14 @@ export class AgentMonitor {
               }),
             stage: deriveAgentStage(nextStatus),
             model: data.model || existing?.model,
+            task:
+              nextStatus === 'completed'
+                ? `Finished ${existing?.name || 'agent'}`
+                : `Stopped ${existing?.name || 'agent'}`,
             detail:
-              data.error ||
-              (data.durationMs !== undefined
-                ? `Finished in ${data.durationMs} ms.`
+              data.error
+              || (data.durationMs !== undefined
+                ? `Completed in ${data.durationMs} ms`
                 : existing?.detail),
             source: 'session-event',
             completedAt: event.timestamp || new Date().toISOString(),
@@ -211,42 +363,38 @@ export class AgentMonitor {
 
       const updateActivity = (event, kind) => {
         const data = event?.data ?? {};
-        const runningSpecialist = [...this.agents.values()].find(
-          (agent) => agent.status === 'running'
-            && agent.role === 'specialist'
-            && agent.source === 'session-event',
-        );
-        const agentId =
+        const explicitAgentId =
           event?.agentId
           ?? data.agentId
-          ?? data.subagentId
-          ?? runningSpecialist?.agentId
-          ?? 'aro';
+          ?? data.subagentId;
+        const explicitName =
+          data.agentDisplayName
+          || data.agentName
+          || event?.agentDisplayName
+          || event?.agentName;
+        const agentId =
+          (explicitAgentId && this.agents.has(explicitAgentId))
+            ? explicitAgentId
+            : (this.activeSubagentId
+              || (explicitName && /aro/i.test(explicitName) ? 'aro' : undefined)
+              || (explicitAgentId === 'aro' ? 'aro' : undefined));
+        if (!agentId) return;
         const existing = this.agents.get(agentId);
-        const name =
+        const name = normalizeAgentName(
           data.agentDisplayName
           || data.agentName
           || existing?.name
-          || (agentId === 'aro' ? 'Aro' : 'Agent');
-        const toolName =
-          data.toolName
-          || data.tool
-          || data.name
-          || (kind === 'assistant' ? 'Assistant' : 'Activity');
-        const activity =
-          kind === 'tool-start'
-            ? `Running ${toolName}`
-            : kind === 'tool-complete'
-              ? `${data.success === false ? 'Failed' : 'Completed'} ${toolName}`
-              : activityTextFromEvent(event, 'Assistant activity');
+          || (agentId === 'aro' ? 'Aro' : 'Agent'),
+        );
+        const activity = actionSummaryFromEvent(event, kind);
         const resultText =
           data.durationMs !== undefined
             ? ` · ${data.durationMs} ms`
             : '';
         const detailText =
           kind === 'assistant'
-            ? activityTextFromEvent(event, activity)
-            : `${activityTextFromEvent(event, activity)}${resultText}`;
+            ? activity
+            : `${activity}${resultText}`;
 
         this.#setAgent({
           ...existing,
@@ -273,7 +421,6 @@ export class AgentMonitor {
 
       subscribe('tool.execution_start', (event) => updateActivity(event, 'tool-start'));
       subscribe('tool.execution_complete', (event) => updateActivity(event, 'tool-complete'));
-      subscribe('assistant.message', (event) => updateActivity(event, 'assistant'));
     } catch (error) {
       unsubscribeSession();
       this.unsubscribeSession = undefined;
@@ -298,6 +445,10 @@ export class AgentMonitor {
   }
 
   snapshot() {
+    const now = Date.now();
+    for (const [agentId, agent] of this.agents) {
+      if (terminalAgentExpired(agent, now)) this.agents.delete(agentId);
+    }
     const rank = (status) => (status === 'running' ? 0 : status === 'idle' ? 1 : 2);
     const agents = [...this.agents.values()].sort(
       (left, right) =>
@@ -337,6 +488,8 @@ export class AgentMonitor {
   close() {
     this.unsubscribeSession?.();
     this.unsubscribeSession = undefined;
+    for (const timer of this.terminalTimers.values()) clearTimeout(timer);
+    this.terminalTimers.clear();
     this.listeners.clear();
   }
 
@@ -373,6 +526,23 @@ export class AgentMonitor {
       updatedAt: now,
     };
     this.agents.set(next.agentId, next);
+    if (isTerminalAgentStatus(next.status)) {
+      if (!this.terminalTimers.has(next.agentId)) {
+        const timer = setTimeout(() => {
+          this.terminalTimers.delete(next.agentId);
+          const current = this.agents.get(next.agentId);
+          if (current && terminalAgentExpired(current)) {
+            this.agents.delete(next.agentId);
+            this.updatedAt = new Date().toISOString();
+            this.#notify();
+          }
+        }, TERMINAL_RETENTION_MS);
+        this.terminalTimers.set(next.agentId, timer);
+      }
+    } else if (this.terminalTimers.has(next.agentId)) {
+      clearTimeout(this.terminalTimers.get(next.agentId));
+      this.terminalTimers.delete(next.agentId);
+    }
     this.updatedAt = now;
     this.#notify();
   }

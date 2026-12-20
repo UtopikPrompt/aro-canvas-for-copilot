@@ -293,6 +293,14 @@ h2 {
   overflow-wrap: anywhere;
 }
 
+.agent-detail {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  max-height: 3.2em;
+}
+
 .agent-meta {
   color: GrayText;
   font-size: 0.8rem;

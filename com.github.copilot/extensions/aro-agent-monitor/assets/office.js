@@ -27,6 +27,21 @@ export const IDLE_CORNER_POSITIONS = Object.freeze([
   Object.freeze({ x: 116, y: 414, slot: 3 }),
 ]);
 
+export const TERMINAL_CORNER_POSITIONS = Object.freeze([
+  Object.freeze({ x: 116, y: 150, slot: 0 }),
+  Object.freeze({ x: 844, y: 150, slot: 1 }),
+  Object.freeze({ x: 844, y: 414, slot: 2 }),
+  Object.freeze({ x: 116, y: 414, slot: 3 }),
+  Object.freeze({ x: 170, y: 110, slot: 4 }),
+  Object.freeze({ x: 790, y: 110, slot: 5 }),
+  Object.freeze({ x: 790, y: 454, slot: 6 }),
+  Object.freeze({ x: 170, y: 454, slot: 7 }),
+  Object.freeze({ x: 90, y: 250, slot: 8 }),
+  Object.freeze({ x: 870, y: 250, slot: 9 }),
+  Object.freeze({ x: 250, y: 510, slot: 10 }),
+  Object.freeze({ x: 710, y: 510, slot: 11 }),
+]);
+
 export const OFFICE_DEPTH_BANDS = Object.freeze([
   Object.freeze({ name: 'rear', minY: 0, maxY: 220 }),
   Object.freeze({ name: 'middle', minY: 221, maxY: 420 }),
@@ -357,6 +372,15 @@ export function sampleOccludedSpritePixels(
   return pixels;
 }
 
+export function normalizeOfficeAgentName(value, fallback = 'Agent') {
+  if (typeof value !== 'string') return fallback;
+  return value
+    .replace(/^\s*Aro\s*[·|:—-]\s*/i, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 120) || fallback;
+}
+
 export function statusPresentation(status) {
   return STATUS_PRESENTATION[STATUSES.has(status) ? status : 'idle'];
 }
@@ -404,6 +428,12 @@ function deskPosition(slot) {
 export function agentPositionFor(role, stage, slot = 0, status = '') {
   if (status === 'failed' || status === 'cancelled') {
     return Object.freeze({ x: 92, y: 414, slot });
+  }
+  if (status === 'completed') {
+    const corner = TERMINAL_CORNER_POSITIONS[
+      Math.max(0, slot) % TERMINAL_CORNER_POSITIONS.length
+    ];
+    return Object.freeze({ x: corner.x, y: corner.y, slot });
   }
   if (status === 'idle') {
     if (role === 'coordinator') {
@@ -624,6 +654,11 @@ export class WorkflowOffice {
     this.flow = flow;
     const capacity = Math.max(DESKS.length, agents.length);
     const slots = assignDeskSlots(agents.map((agent) => agent.agentId), capacity);
+    const nameCounts = new Map();
+    for (const agent of agents) {
+      const name = normalizeOfficeAgentName(agent.name || agent.agentId);
+      nameCounts.set(name, (nameCounts.get(name) || 0) + 1);
+    }
     const currentIds = new Set(agents.map((agent) => agent.agentId));
     for (const [id] of this.agents) {
       if (!currentIds.has(id)) this.agents.delete(id);
@@ -636,6 +671,10 @@ export class WorkflowOffice {
         agent.status,
       );
       const previous = this.agents.get(agent.agentId);
+      const baseName = normalizeOfficeAgentName(agent.name || agent.agentId);
+      const agentLabel = nameCounts.get(baseName) > 1
+        ? `${baseName} · ${String(agent.agentId).slice(-4)}`
+        : baseName;
       if (previous) {
           const previousStage = previous.agent.stage;
           const previousSignature = [
@@ -653,10 +692,18 @@ export class WorkflowOffice {
             agent.model,
           ].join('|');
         previous.agent = agent;
+        previous.agentLabel = agentLabel;
         previous.target = target;
           if (previousSignature !== nextSignature) {
             previous.chatAt = performance.now();
             previous.chatText = agentChatText(agent);
+            const activity = String(agent.task || agent.detail || '').trim();
+            if (activity) {
+              previous.chatLines = [
+                ...(Array.isArray(previous.chatLines) ? previous.chatLines : []),
+                activity,
+              ].slice(-3);
+            }
           }
           previous.routeVia = agentRoutePointFor(previous, target).direct
             ? null
@@ -672,6 +719,7 @@ export class WorkflowOffice {
       } else {
         this.agents.set(agent.agentId, {
           agent,
+          agentLabel,
           status: agent.status,
           target,
           x: target.x,
@@ -680,6 +728,7 @@ export class WorkflowOffice {
           stageChangedAt: 0,
           chatAt: 0,
           chatText: '',
+          chatLines: [],
           routeVia: null,
         });
       }
@@ -1115,7 +1164,7 @@ export class WorkflowOffice {
     this.#drawAgentChatBubble(record, x, y, presentation, renderScale, now);
     rect(context, x - 57 * labelScale, y + 20 * labelScale, 114 * labelScale, 30 * labelScale, '#07121adf', 5);
     rect(context, x - 57 * labelScale, y + 20 * labelScale, 4 * labelScale, 30 * labelScale, presentation.color);
-    text(context, truncate(record.agent.name || record.agent.agentId, 17), x + 3 * labelScale, y + 31 * labelScale, {
+    text(context, truncate(record.agentLabel || normalizeOfficeAgentName(record.agent.name || record.agent.agentId), 22), x + 3 * labelScale, y + 31 * labelScale, {
       size: Math.round(9 * labelScale),
       bold: true,
       color: '#effcff',
@@ -1134,10 +1183,14 @@ export class WorkflowOffice {
       5000,
       this.reducedMotion,
     );
-    if (!opacity || !record.chatText) return;
+    const chatLines = Array.isArray(record.chatLines) && record.chatLines.length
+      ? record.chatLines
+      : (record.chatText ? [record.chatText] : []);
+    if (!opacity || chatLines.length === 0) return;
     const context = this.context;
-    const textValue = truncate(record.chatText, 220);
-    const lines = wrapChatLines(textValue, 48, 3);
+    const lines = chatLines.flatMap((line) =>
+      wrapChatLines(truncate(line, 220), 48, 2),
+    ).slice(-3);
     const width = Math.max(210 * renderScale, Math.min(360 * renderScale,
       (Math.max(...lines.map((line) => line.length), 1) * 7.2) * renderScale));
     const height = (24 + lines.length * 13) * renderScale;

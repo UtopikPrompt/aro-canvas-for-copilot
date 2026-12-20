@@ -6,8 +6,12 @@ import {
   MonitorServer,
   ValidationError,
   activityTextFromEvent,
+  actionSummaryFromEvent,
+  TERMINAL_RETENTION_MS,
+  terminalAgentExpired,
   deriveAgentStage,
   inferAgentRole,
+  normalizeAgentName,
   validateStatusInput,
 } from '../com.github.copilot/extensions/aro-agent-monitor/monitor.js';
 import {
@@ -40,10 +44,12 @@ import {
   OFFICE_DEPTH_BANDS,
   OFFICE_OBJECT_BOUNDS,
   IDLE_CORNER_POSITIONS,
+  TERMINAL_CORNER_POSITIONS,
   perspectiveScaleForY,
   robotFrameFor,
   robotRoleRowFor,
   robotRoleScaleFor,
+  normalizeOfficeAgentName,
   selectedAgentBubbleLines,
   statusPresentation,
   visibleSpriteBounds,
@@ -142,6 +148,23 @@ test('normalizes optional roles and stages while preserving explicit reports', (
   );
 });
 
+test('terminal agents expire after a short retention period', () => {
+  assert.equal(TERMINAL_RETENTION_MS, 8000);
+  const completedAt = 10000;
+  assert.equal(terminalAgentExpired(
+    { status: 'completed', completedAt: new Date(completedAt).toISOString() },
+    completedAt + 7999,
+  ), false);
+  assert.equal(terminalAgentExpired(
+    { status: 'completed', completedAt: new Date(completedAt).toISOString() },
+    completedAt + 8000,
+  ), true);
+  assert.equal(terminalAgentExpired(
+    { status: 'running', completedAt: new Date(completedAt).toISOString() },
+    completedAt + 8000,
+  ), false);
+});
+
 test('monitor seeds Aro as the local idle coordinator only when opened', () => {
   const monitor = new AgentMonitor();
   assert.deepEqual(monitor.snapshot().agents, []);
@@ -198,7 +221,13 @@ test('snapshot flow counts actual stages and terminal outcomes separately', () =
   });
 });
 
-test('live tool and assistant events create agent activity text', () => {
+test('agent names normalize prefixes and terminal slots stay unique', () => {
+  assert.equal(normalizeAgentName('Aro · Project Assessment Expert'), 'Project Assessment Expert');
+  assert.equal(normalizeOfficeAgentName('Aro · Project Assessment Expert'), 'Project Assessment Expert');
+  assert.equal(new Set(TERMINAL_CORNER_POSITIONS.map(({ x, y }) => `${x}:${y}`)).size, 12);
+});
+
+test('live tool events create action-focused agent activity text', () => {
   const monitor = new AgentMonitor();
   const handlers = new Map();
   monitor.attachSession({
@@ -211,6 +240,34 @@ test('live tool and assistant events create agent activity text', () => {
   assert.equal(activityTextFromEvent({
     data: { toolName: 'rg', detail: 'Searching office implementation' },
   }), 'Searching office implementation');
+  assert.equal(actionSummaryFromEvent({
+    data: {
+      toolName: 'rg',
+      arguments: { pattern: 'character placement', paths: 'assets/office.js' },
+    },
+  }, 'tool-start'), 'Searching character placement');
+  assert.equal(actionSummaryFromEvent({
+    data: {
+      toolName: 'apply_patch',
+      arguments: { path: 'C:/repo/com.github.copilot/extensions/aro-agent-monitor/assets/office.js' },
+    },
+  }, 'tool-start'), 'Editing aro-agent-monitor/assets/office.js');
+  assert.equal(actionSummaryFromEvent({
+    data: {
+      toolName: 'skill',
+      arguments: { skill: 'troubleshoot' },
+    },
+  }, 'tool-start'), 'Read skill troubleshoot');
+  assert.equal(actionSummaryFromEvent({
+    data: {
+      toolName: 'view',
+      arguments: { path: 'C:/Users/Steeve/.copilot/logs/session-events.json' },
+    },
+  }, 'tool-start'), 'Inspecting session-events.json');
+  assert.doesNotMatch(
+    actionSummaryFromEvent({ data: { detail: 'Working on the implementation' } }, 'tool-start'),
+    /Using Action|Doing Action/,
+  );
 
   handlers.get('subagent.started')({
     agentId: 'implementation-specialist',
@@ -224,17 +281,8 @@ test('live tool and assistant events create agent activity text', () => {
     (agent) => agent.agentId === 'implementation-specialist',
   );
   assert.equal(specialist.status, 'running');
-  assert.equal(specialist.task, 'Running rg');
-  assert.equal(specialist.detail, 'Searching office implementation');
-
-  handlers.get('assistant.message')({
-    agentId: 'implementation-specialist',
-    data: { content: 'I found the character placement logic.' },
-  });
-  const updated = monitor.snapshot().agents.find(
-    (agent) => agent.agentId === 'implementation-specialist',
-  );
-  assert.equal(updated.detail, 'I found the character placement logic.');
+  assert.equal(specialist.task, 'Searching code');
+  assert.equal(specialist.detail, 'Searching code');
 });
 
 test('session events normalize roles and stages without inventing route events', () => {
@@ -396,6 +444,8 @@ test('monitor UI exposes a compact idle filter and no workflow-map eyebrow', asy
   assert.match(app, /office\.update\(visibleAgents, snapshot\.flow\)/);
   assert.match(app, /latestSnapshot = snapshot/);
   assert.match(app, /showIdleInput\.addEventListener\('change'/);
+  assert.match(app, /compactCardActivity/);
+  assert.match(app, /detail !== task/);
   assert.doesNotMatch(styles, /\.agent-card\.is-selected/);
   assert.match(styles, /\.agent-focus:focus[\s\S]*outline:\s*none/);
 });
@@ -923,7 +973,18 @@ test('workflow office anchors roles without covering the chamber table', () => {
   assert.deepEqual(agentPositionFor('judge', 'dispatch', 0, 'idle'), IDLE_CORNER_POSITIONS[0]);
   assert.deepEqual(agentPositionFor('specialist', 'dispatch', 1, 'idle'), IDLE_CORNER_POSITIONS[1]);
   assert.deepEqual(agentPositionFor('specialist', 'route', 1), { x: 530, y: 340, slot: 1 });
-  assert.deepEqual(agentPositionFor('specialist', 'done', 1, 'completed'), { x: 480, y: 398, slot: 1 });
+  assert.deepEqual(
+    agentPositionFor('specialist', 'done', 1, 'completed'),
+    IDLE_CORNER_POSITIONS[1],
+  );
+  assert.deepEqual(
+    agentPositionFor('judge', 'done', 0, 'completed'),
+    IDLE_CORNER_POSITIONS[0],
+  );
+  assert.deepEqual(
+    agentPositionFor('coordinator', 'done', 0, 'completed'),
+    IDLE_CORNER_POSITIONS[0],
+  );
   assert.deepEqual(agentPositionFor('specialist', 'running', 1, 'failed'), { x: 92, y: 414, slot: 1 });
   assert.ok(agentPositionFor('judge', 'review', 0).y < 150);
   assert.deepEqual(agentPositionFor('specialist', 'running', 1), {
