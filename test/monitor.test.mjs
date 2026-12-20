@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import test from 'node:test';
 import {
   AgentMonitor,
@@ -1545,6 +1545,52 @@ test('SSE endpoint sends the initial snapshot and dynamic updates', async () => 
     assert.match(dynamic, /"agentId":"stream-agent"/);
     assert.match(dynamic, /"status":"running"/);
   } finally {
+    await reader.cancel().catch(() => {});
+    await server.close();
+  }
+});
+
+test('live preview injects reload client and broadcasts asset changes', async () => {
+  const monitor = new AgentMonitor();
+  monitor.seedCoordinator();
+  const server = new MonitorServer(monitor, 0, { liveReload: true });
+  const url = await server.start();
+  const page = await fetch(url);
+  const pageText = await page.text();
+  const reloadClient = await fetch(new URL('/live-reload.js', url));
+  const previewEvents = await fetch(new URL('/api/preview-events', url));
+  const reader = previewEvents.body.getReader();
+  const decoder = new TextDecoder();
+  const stylesUrl = new URL(
+    '../com.github.copilot/extensions/aro-agent-monitor/assets/styles.css',
+    import.meta.url,
+  );
+  const originalStyles = await readFile(stylesUrl, 'utf8');
+
+  try {
+    assert.equal(page.status, 200);
+    assert.match(pageText, /\/live-reload\.js/);
+    assert.equal(reloadClient.status, 200);
+    assert.match(await reloadClient.text(), /EventSource/);
+    assert.equal(previewEvents.status, 200);
+    assert.match(previewEvents.headers.get('content-type'), /^text\/event-stream/);
+
+    await reader.read(); // connected event
+    await writeFile(stylesUrl, `${originalStyles}\n/* preview reload test */\n`);
+    const deadline = Date.now() + 3000;
+    let reloadEvent = '';
+    while (Date.now() < deadline && !reloadEvent.includes('event: reload')) {
+      const chunk = await Promise.race([
+        reader.read(),
+        new Promise((resolve) => setTimeout(() => resolve({ timeout: true }), 500)),
+      ]);
+      if (chunk.timeout) continue;
+      reloadEvent += decoder.decode(chunk.value);
+    }
+    assert.match(reloadEvent, /event: reload/);
+    assert.match(reloadEvent, /styles\.css/);
+  } finally {
+    await writeFile(stylesUrl, originalStyles);
     await reader.cancel().catch(() => {});
     await server.close();
   }

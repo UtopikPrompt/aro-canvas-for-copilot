@@ -1,5 +1,5 @@
-import { createReadStream } from 'node:fs';
-import { stat } from 'node:fs/promises';
+import { createReadStream, watch } from 'node:fs';
+import { readFile, stat } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
@@ -578,12 +578,16 @@ async function readJson(request) {
 }
 
 export class MonitorServer {
-  constructor(monitor, port = 0) {
+  constructor(monitor, port = 0, options = {}) {
     this.monitor = monitor;
     this.port = port;
+    this.liveReload = options.liveReload === true;
     this.server = undefined;
     this.url = undefined;
     this.clients = new Set();
+    this.previewClients = new Set();
+    this.assetWatcher = undefined;
+    this.reloadTimer = undefined;
   }
 
   async start() {
@@ -597,12 +601,24 @@ export class MonitorServer {
     if (!address || typeof address === 'string') throw new Error('Failed to bind monitor server.');
     this.server = server;
     this.url = `http://127.0.0.1:${address.port}/`;
+    if (this.liveReload) {
+      this.assetWatcher = watch(assetRoot, { persistent: false }, (_eventType, fileName) => {
+        if (!fileName || !/\.(?:html|css|js|png)$/i.test(String(fileName))) return;
+        clearTimeout(this.reloadTimer);
+        this.reloadTimer = setTimeout(() => this.#notifyPreviewReload(String(fileName)), 30);
+      });
+    }
     return this.url;
   }
 
   async close() {
+    clearTimeout(this.reloadTimer);
+    this.assetWatcher?.close();
+    this.assetWatcher = undefined;
     for (const client of this.clients) client.end();
+    for (const client of this.previewClients) client.end();
     this.clients.clear();
+    this.previewClients.clear();
     if (!this.server) return;
     const server = this.server;
     this.server = undefined;
@@ -619,6 +635,14 @@ export class MonitorServer {
       }
       if (request.method === 'GET' && url.pathname === '/api/events') {
         this.#openEvents(response);
+        return;
+      }
+      if (request.method === 'GET' && url.pathname === '/api/preview-events') {
+        if (!this.liveReload) {
+          sendJson(response, 404, { error: 'Preview reload is not enabled.' });
+          return;
+        }
+        this.#openPreviewEvents(response);
         return;
       }
       if (request.method === 'POST' && url.pathname === '/api/status') {
@@ -670,6 +694,32 @@ export class MonitorServer {
     });
   }
 
+  #openPreviewEvents(response) {
+    response.writeHead(200, {
+      'Content-Type': 'text/event-stream',
+      'Cache-Control': 'no-cache, no-transform',
+      Connection: 'keep-alive',
+      'X-Content-Type-Options': 'nosniff',
+    });
+    this.previewClients.add(response);
+    response.write('event: connected\ndata: {}\n\n');
+    const heartbeat = setInterval(() => {
+      if (!response.destroyed) response.write(': keep-alive\n\n');
+    }, 15000);
+    response.on('close', () => {
+      clearInterval(heartbeat);
+      this.previewClients.delete(response);
+    });
+  }
+
+  #notifyPreviewReload(fileName) {
+    for (const response of this.previewClients) {
+      if (!response.destroyed) {
+        response.write(`event: reload\ndata: ${JSON.stringify({ fileName })}\n\n`);
+      }
+    }
+  }
+
   async #serveAsset(pathname, method, response) {
     const relative = pathname === '/' ? 'index.html' : pathname.replace(/^\/+/, '');
     const files = new Map([
@@ -682,6 +732,7 @@ export class MonitorServer {
       ['office-background.png', 'office-background.png'],
       ['office-foreground.png', 'office-foreground.png'],
       ['office-occlusion-mask.png', 'office-occlusion-mask.png'],
+      ['live-reload.js', 'live-reload.js'],
     ]);
     const fileName = files.get(relative);
     if (!fileName) {
@@ -696,9 +747,16 @@ export class MonitorServer {
       '.js': 'text/javascript; charset=utf-8',
       '.png': 'image/png',
     };
+    let body;
+    if (this.liveReload && fileName === 'index.html' && method === 'GET') {
+      body = (await readFile(filePath, 'utf8')).replace(
+        '</body>',
+        '    <script src="/live-reload.js" type="module"></script>\n  </body>',
+      );
+    }
     response.writeHead(200, {
       'Content-Type': contentTypes[path.extname(fileName)] || 'application/octet-stream',
-      'Content-Length': info.size,
+      'Content-Length': body === undefined ? info.size : Buffer.byteLength(body),
       'Cache-Control': 'no-store',
       'Content-Security-Policy':
         "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
@@ -707,6 +765,10 @@ export class MonitorServer {
     });
     if (method === 'HEAD') {
       response.end();
+      return;
+    }
+    if (body !== undefined) {
+      response.end(body);
       return;
     }
     createReadStream(filePath).pipe(response);
