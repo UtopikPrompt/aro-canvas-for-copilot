@@ -20,10 +20,38 @@
         </div>
       </header>
 
-      <aside class="notice" aria-label="Live data limitation">
-        <strong>Live event view</strong>
-        <p id="limitation"></p>
-      </aside>
+      <section class="office-panel" aria-labelledby="office-heading">
+        <div class="section-heading office-heading">
+          <div>
+            <h2 id="office-heading">Agent workflow office</h2>
+          </div>
+          <div class="office-heading-actions">
+            <label class="idle-filter" for="show-idle">
+              <input
+                id="show-idle"
+                type="checkbox"
+                aria-controls="office-canvas office-agent-controls agent-list"
+              />
+              <span id="idle-filter-label">Hide idle (0)</span>
+            </label>
+            <div id="office-summary" class="office-summary" aria-live="polite">
+              0 agents
+            </div>
+          </div>
+        </div>
+        <div class="canvas-wrap">
+          <canvas
+            id="office-canvas"
+            width="960"
+            height="576"
+            role="img"
+            aria-label="Animated isometric workflow office showing agent status"
+            aria-describedby="limitation"
+          ></canvas>
+          <p id="limitation" class="visually-hidden"></p>
+        </div>
+        <div id="office-agent-controls" class="office-agent-controls" aria-label="Agents in the office"></div>
+      </section>
 
       <section aria-labelledby="agents-heading">
         <div class="section-heading">
@@ -34,47 +62,6 @@
         <ul id="agent-list" class="agent-list" aria-live="polite"></ul>
       </section>
 
-      <details class="report-panel">
-        <summary>Report agent status</summary>
-        <form id="status-form">
-          <div class="field-grid">
-            <label>
-              Agent ID
-              <input name="agentId" maxlength="128" required autocomplete="off" />
-            </label>
-            <label>
-              Name
-              <input name="name" maxlength="120" required autocomplete="off" />
-            </label>
-            <label>
-              Status
-              <select name="status" required>
-                <option value="running">Running</option>
-                <option value="idle">Idle</option>
-                <option value="completed">Completed</option>
-                <option value="failed">Failed</option>
-                <option value="cancelled">Cancelled</option>
-              </select>
-            </label>
-            <label>
-              Model
-              <input name="model" maxlength="160" autocomplete="off" />
-            </label>
-          </div>
-          <label>
-            Task
-            <textarea name="task" maxlength="500" rows="2"></textarea>
-          </label>
-          <label>
-            Detail
-            <textarea name="detail" maxlength="500" rows="2"></textarea>
-          </label>
-          <div class="form-actions">
-            <button type="submit">Update status</button>
-            <span id="form-message" role="status"></span>
-          </div>
-        </form>
-      </details>
     </main>
   </body>
 </html>

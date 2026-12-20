@@ -1,0 +1,29 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "Aro: Preview",
+      "type": "npm",
+      "script": "preview",
+      "isBackground": true,
+      "options": {
+        "env": {
+          "ARO_PREVIEW_PORT": "4173",
+          "ARO_PREVIEW_FALLBACK_PORT": "4174"
+        }
+      },
+      "problemMatcher": {
+        "owner": "aro-preview",
+        "pattern": {
+          "regexp": "^(.*)$",
+          "message": 1
+        },
+        "background": {
+          "activeOnStart": true,
+          "beginsPattern": ".*",
+          "endsPattern": "Aro live preview ready at (http://.*)"
+        }
+      }
+    }
+  ]
+}

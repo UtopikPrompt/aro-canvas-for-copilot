@@ -9,6 +9,7 @@
     "url": "https://github.com/UtopikPrompt/aro-canvas-for-copilot.git"
   },
   "scripts": {
+    "preview": "node scripts/preview.mjs --port 4173 --fallback-port 4174",
     "test": "node --test",
     "lint": "node scripts/validate.mjs",
     "sync-release": "node scripts/sync-release-version.mjs",
