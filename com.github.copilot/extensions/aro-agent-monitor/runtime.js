@@ -3,6 +3,7 @@ export function createCanvasRuntime({
   MonitorServer,
   CanvasError,
   title = 'Aro Agent Monitor',
+  operationalSafetyProjection,
 }) {
   const instances = new Map();
   const openings = new Map();
@@ -24,7 +25,7 @@ export function createCanvasRuntime({
     const current = openings.get(instanceId);
     if (current) return current.promise;
 
-    const monitor = new AgentMonitor();
+    const monitor = new AgentMonitor(operationalSafetyProjection);
     const opening = {
       cancelled: false,
       monitor,

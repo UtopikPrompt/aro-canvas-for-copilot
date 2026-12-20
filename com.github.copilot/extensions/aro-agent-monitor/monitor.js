@@ -12,6 +12,62 @@ const stageRanks = new Map([...allowedStages].map((stage, index) => [stage, inde
 const limitation =
   'Aro is shown as the local coordinator. This host exposes no authoritative live-agent registry for older or cross-session agents; live Specialist and Judge events are labelled separately from the moment the monitor opens.';
 
+function safetyText(value, maxLength) {
+  if (typeof value !== 'string') return null;
+  const cleaned = value.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim();
+  return cleaned ? cleaned.slice(0, maxLength) : null;
+}
+
+function safetyBoolean(value) {
+  return typeof value === 'boolean' ? value : null;
+}
+
+export function sanitizeOperationalSafetyProjection(input) {
+  const source = input && typeof input === 'object' && !Array.isArray(input) ? input : {};
+  const nested = (key) =>
+    source[key] && typeof source[key] === 'object' && !Array.isArray(source[key])
+      ? source[key]
+      : {};
+
+  const killSwitch = nested('killSwitch');
+  const telemetry = nested('telemetry');
+  const drift = nested('drift');
+  const revalidation = nested('revalidation');
+  const canary = nested('canary');
+  const baseline = nested('baseline');
+
+  return {
+    readOnly: true,
+    controlAuthority: 'none',
+    scope: safetyText(source.scope, 120),
+    release: safetyText(source.release, 120),
+    killSwitch: {
+      verified: safetyBoolean(killSwitch.verified),
+      active: safetyBoolean(killSwitch.active),
+      revision: safetyText(killSwitch.revision, 120),
+      fresh: safetyBoolean(killSwitch.fresh),
+      observed: safetyText(killSwitch.observed, 160),
+    },
+    telemetry: {
+      assessment: safetyText(telemetry.assessment, 240),
+    },
+    drift: {
+      state: safetyText(drift.state, 120),
+    },
+    revalidation: {
+      state: safetyText(revalidation.state, 120),
+    },
+    canary: {
+      state: safetyText(canary.state, 120),
+      reason: safetyText(canary.reason, 240),
+    },
+    baseline: {
+      verified: safetyBoolean(baseline.verified),
+      ref: safetyText(baseline.ref, 160),
+    },
+  };
+}
+
 function cleanString(value, field, maxLength, { required = false } = {}) {
   if (value === undefined && !required) return undefined;
   if (typeof value !== 'string') {
@@ -268,13 +324,19 @@ export function validateStatusInput(input) {
 }
 
 export class AgentMonitor {
-  constructor() {
+  #operationalSafety;
+
+  constructor(operationalSafetyProjection) {
     this.agents = new Map();
     this.listeners = new Set();
     this.updatedAt = new Date().toISOString();
     this.unsubscribeSession = undefined;
     this.activeSubagentId = undefined;
     this.terminalTimers = new Map();
+    this.#operationalSafety = sanitizeOperationalSafetyProjection(
+      operationalSafetyProjection?.operationalSafetyProjection ??
+      operationalSafetyProjection,
+    );
   }
 
   seedCoordinator() {
@@ -494,6 +556,7 @@ export class AgentMonitor {
     }
     return {
       limitation,
+      operationalSafety: structuredClone(this.#operationalSafety),
       updatedAt: this.updatedAt,
       runningCount: agents.filter((agent) => agent.status === 'running').length,
       agents,

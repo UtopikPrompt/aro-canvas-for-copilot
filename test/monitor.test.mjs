@@ -7,6 +7,7 @@ import {
   ValidationError,
   activityTextFromEvent,
   actionSummaryFromEvent,
+  sanitizeOperationalSafetyProjection,
   TERMINAL_RETENTION_MS,
   terminalAgentExpired,
   deriveAgentStage,
@@ -226,6 +227,90 @@ test('monitor tracks reported state without pretending a registry exists', () =>
     done: 0,
     failed: 0,
     cancelled: 0,
+  });
+});
+
+test('operational safety projection is sanitized, fixed read-only, and in-memory', () => {
+  const input = {
+    readOnly: false,
+    controlAuthority: 'operator',
+    scope: '  release safety  ',
+    release: '  2026.12.20  ',
+    killSwitch: {
+      verified: true,
+      active: false,
+      revision: 'ks-42',
+      fresh: true,
+      observed: '2026-12-20T22:41:00.821Z',
+      signature: 'do-not-project',
+    },
+    telemetry: { assessment: 'healthy', evidence: 'raw-evidence' },
+    drift: { state: 'none' },
+    revalidation: { state: 'not-needed', approval: 'raw-approval' },
+    canary: { state: 'watching', reason: 'threshold stable' },
+    baseline: { verified: true, ref: 'baseline-42', key: 'secret-key' },
+    candidate: { payload: 'candidate-payload' },
+    alternate: { payload: 'alternate-payload' },
+    secret: 'secret-value',
+  };
+
+  assert.deepEqual(sanitizeOperationalSafetyProjection(input), {
+    readOnly: true,
+    controlAuthority: 'none',
+    scope: 'release safety',
+    release: '2026.12.20',
+    killSwitch: {
+      verified: true,
+      active: false,
+      revision: 'ks-42',
+      fresh: true,
+      observed: '2026-12-20T22:41:00.821Z',
+    },
+    telemetry: { assessment: 'healthy' },
+    drift: { state: 'none' },
+    revalidation: { state: 'not-needed' },
+    canary: { state: 'watching', reason: 'threshold stable' },
+    baseline: { verified: true, ref: 'baseline-42' },
+  });
+
+  const projected = new AgentMonitor(input).snapshot().operationalSafety;
+  const serialized = JSON.stringify(projected);
+  for (const forbidden of [
+    'do-not-project',
+    'raw-evidence',
+    'raw-approval',
+    'secret-key',
+    'candidate-payload',
+    'alternate-payload',
+    'secret-value',
+  ]) {
+    assert.doesNotMatch(serialized, new RegExp(forbidden));
+  }
+
+  const monitor = new AgentMonitor(input);
+  const first = monitor.snapshot();
+  first.operationalSafety.killSwitch.active = true;
+  assert.equal(monitor.snapshot().operationalSafety.killSwitch.active, false);
+});
+
+test('missing operational safety fields have stable null display state', () => {
+  assert.deepEqual(new AgentMonitor().snapshot().operationalSafety, {
+    readOnly: true,
+    controlAuthority: 'none',
+    scope: null,
+    release: null,
+    killSwitch: {
+      verified: null,
+      active: null,
+      revision: null,
+      fresh: null,
+      observed: null,
+    },
+    telemetry: { assessment: null },
+    drift: { state: null },
+    revalidation: { state: null },
+    canary: { state: null, reason: null },
+    baseline: { verified: null, ref: null },
   });
 });
 
@@ -1999,6 +2084,10 @@ test('action handlers update and refresh the opened monitor', async () => {
     AgentMonitor,
     MonitorServer: ReadyServer,
     CanvasError: TestCanvasError,
+    operationalSafetyProjection: {
+      scope: 'unit-test',
+      killSwitch: { verified: true },
+    },
   });
   await runtime.openInstance({ instanceId: 'actions', session: {} });
 
@@ -2007,6 +2096,8 @@ test('action handlers update and refresh the opened monitor', async () => {
     input: { agentId: 'worker-1', name: 'Worker', status: 'running' },
   });
   assert.equal(updated.runningCount, 1);
+  assert.equal(updated.operationalSafety.scope, 'unit-test');
+  assert.equal(updated.operationalSafety.controlAuthority, 'none');
   assert.deepEqual(
     runtime.actionHandlers.refresh_status({ instanceId: 'actions' }),
     updated,
@@ -2084,6 +2175,40 @@ test('visible report form and role-stage controls are absent', async () => {
   assert.doesNotMatch(app, /#status-form|#form-message|FormData|\/api\/status/);
 });
 
+test('monitor UI presents operational safety without projection controls', async () => {
+  const [index, app, styles] = await Promise.all([
+    readFile(
+      new URL('../com.github.copilot/extensions/aro-agent-monitor/assets/index.html', import.meta.url),
+      'utf8',
+    ),
+    readFile(
+      new URL('../com.github.copilot/extensions/aro-agent-monitor/assets/app.js', import.meta.url),
+      'utf8',
+    ),
+    readFile(
+      new URL('../com.github.copilot/extensions/aro-agent-monitor/assets/styles.css', import.meta.url),
+      'utf8',
+    ),
+  ]);
+
+  assert.match(index, /Read-only safety projection/);
+  assert.match(index, /Control authority: none/);
+  assert.match(index, /cannot change operational state/);
+  assert.match(app, /renderOperationalSafety\(snapshot\.operationalSafety\)/);
+  assert.match(app, /Not provided/);
+  for (const control of [
+    'activate',
+    'rollback',
+    'recover',
+    'approve',
+    'revalidate',
+  ]) {
+    assert.doesNotMatch(app, new RegExp(`\\b${control}\\b`, 'i'));
+  }
+  assert.match(styles, /\.safety-grid/);
+  assert.match(styles, /repeat\(auto-fit, minmax/);
+});
+
 test('ephemeral server validates status input and serves the UI', async () => {
   const monitor = new AgentMonitor();
   const server = new MonitorServer(monitor);
@@ -2120,6 +2245,19 @@ test('ephemeral server validates status input and serves the UI', async () => {
       body: JSON.stringify({ agentId: 'bad id', name: 'Agent', status: 'running' }),
     });
     assert.equal(invalid.status, 400);
+
+    const safetyAsStatus = await fetch(new URL('/api/status', url), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        agentId: 'worker-1',
+        name: 'Worker',
+        status: 'running',
+        operationalSafety: { controlAuthority: 'operator' },
+      }),
+    });
+    assert.equal(safetyAsStatus.status, 400);
+    assert.equal(monitor.snapshot().operationalSafety.controlAuthority, 'none');
 
     const valid = await fetch(new URL('/api/status', url), {
       method: 'POST',
