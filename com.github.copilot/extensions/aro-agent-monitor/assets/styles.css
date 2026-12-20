@@ -67,7 +67,6 @@ h2 {
   font-size: 1.5rem;
 }
 
-.notice,
 .report-panel {
   margin-block: 1.25rem;
   padding: 1rem;
@@ -76,13 +75,16 @@ h2 {
   background: color-mix(in srgb, Canvas 92%, Highlight 8%);
 }
 
-.notice p {
-  margin: 0.35rem 0 0;
-}
-
-.notice-note {
-  color: GrayText;
-  font-size: 0.84rem;
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
 }
 
 .office-panel {
@@ -107,8 +109,33 @@ h2 {
   color: #f5f9fc;
 }
 
-.office-heading .eyebrow {
-  color: #65f0d6;
+.office-heading-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.75rem;
+}
+
+.idle-filter {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  min-height: 2rem;
+  margin: 0;
+  padding: 0.35rem 0.55rem;
+  border: 1px solid #4f737e;
+  border-radius: 0.45rem;
+  background: #0b1a24;
+  color: #dceaf0;
+  font-size: 0.78rem;
+  white-space: nowrap;
+}
+
+.idle-filter input {
+  width: 1rem;
+  min-height: 1rem;
+  margin: 0;
+  accent-color: #65f0d6;
 }
 
 .office-summary {
@@ -331,6 +358,12 @@ summary {
   }
 
   .office-heading {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .office-heading-actions {
+    width: 100%;
     align-items: flex-start;
     flex-direction: column;
   }

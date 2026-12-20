@@ -5,6 +5,8 @@ import {
   AgentMonitor,
   MonitorServer,
   ValidationError,
+  deriveAgentStage,
+  inferAgentRole,
   validateStatusInput,
 } from '../com.github.copilot/extensions/aro-agent-monitor/monitor.js';
 import {
@@ -12,14 +14,33 @@ import {
   createCanvasRuntime,
 } from '../com.github.copilot/extensions/aro-agent-monitor/runtime.js';
 import {
+  OFFICE_DESK_GEOMETRY,
+  REVIEW_ROOM_GEOMETRY,
+  REVIEW_ROOM_PAD_GEOMETRY,
+  WorkflowOffice,
+  agentHitAreaFor,
+  agentPositionFor,
   assignDeskSlots,
+  depthSortedAgents,
+  flowTimeline,
   hashAgentId,
+  hologramPulse,
+  judgeReviewTargetFor,
+  labelScaleForAgent,
+  perspectiveScaleForY,
+  robotFrameFor,
+  robotRoleRowFor,
+  robotRoleScaleFor,
   statusPresentation,
+  visibleSpriteBounds,
 } from '../com.github.copilot/extensions/aro-agent-monitor/assets/office.js';
 import {
   advanceUpdateOrder,
   EMPTY_UPDATE_ORDER,
+  filterAgentVisibility,
   focusScrollBehavior,
+  idleFilterLabel,
+  visibleSelection,
 } from '../com.github.copilot/extensions/aro-agent-monitor/assets/ui-state.js';
 
 class TestCanvasError extends Error {
@@ -44,6 +65,8 @@ test('validates and normalizes agent status reports', () => {
       task: 'Check implementation',
       model: undefined,
       detail: undefined,
+      role: 'judge',
+      stage: 'running',
     },
   );
   assert.throws(
@@ -54,15 +77,241 @@ test('validates and normalizes agent status reports', () => {
     () => validateStatusInput({ agentId: '42', name: 'Agent', status: 'waiting' }),
     ValidationError,
   );
+  assert.throws(
+    () => validateStatusInput({ agentId: '42', name: 'Agent', status: 'running', role: 'worker' }),
+    ValidationError,
+  );
+  assert.throws(
+    () => validateStatusInput({ agentId: '42', name: 'Agent', status: 'running', stage: 'queued' }),
+    ValidationError,
+  );
+});
+
+test('normalizes optional roles and stages while preserving explicit reports', () => {
+  assert.equal(inferAgentRole({ agentId: 'aro', name: 'Aro' }), 'coordinator');
+  assert.equal(inferAgentRole({ agentId: 'review-preflight', name: 'Preflight' }), 'judge');
+  assert.equal(inferAgentRole({ agentId: 'quality-judge', name: 'Quality Judge' }), 'judge');
+  assert.equal(inferAgentRole({ agentId: 'final-review', name: 'Final Review' }), 'judge');
+  assert.equal(inferAgentRole({ agentId: 'api-worker', name: 'API Worker' }), 'specialist');
+  assert.equal(deriveAgentStage('idle'), 'dispatch');
+  assert.equal(deriveAgentStage('running'), 'running');
+  assert.equal(deriveAgentStage('completed'), 'done');
+  assert.equal(deriveAgentStage('failed'), 'review');
+  assert.equal(deriveAgentStage('cancelled'), 'review');
+
+  const monitor = new AgentMonitor();
+  const snapshot = monitor.report({
+    agentId: 'aro',
+    name: 'Aro',
+    status: 'running',
+    role: 'coordinator',
+    stage: 'route',
+  });
+  assert.equal(snapshot.agents[0].role, 'coordinator');
+  assert.equal(snapshot.agents[0].stage, 'route');
+  assert.equal(snapshot.flow.route, 1);
+  assert.equal(snapshot.flow.running, 0);
+
+  monitor.report({ agentId: 'aro', name: 'Aro', status: 'completed' });
+  assert.equal(monitor.snapshot().agents[0].stage, 'done');
+  monitor.report({ agentId: 'aro', name: 'Aro', status: 'running' });
+  assert.equal(
+    monitor.snapshot().agents[0].stage,
+    'done',
+    'derived reports must not move an existing stage backwards',
+  );
+  monitor.report({ agentId: 'aro', name: 'Aro', status: 'running', stage: 'route' });
+  assert.equal(
+    monitor.snapshot().agents[0].stage,
+    'route',
+    'an explicit manual report can correct the flow stage',
+  );
 });
 
 test('monitor tracks reported state without pretending a registry exists', () => {
   const monitor = new AgentMonitor();
   monitor.report({ agentId: 'worker-1', name: 'Worker', status: 'running' });
+  monitor.report({ agentId: 'worker-2', name: 'Idle Worker', status: 'idle' });
   const snapshot = monitor.snapshot();
   assert.equal(snapshot.runningCount, 1);
+  assert.equal(snapshot.agents.length, 2);
   assert.equal(snapshot.agents[0].source, 'reported');
+  assert.equal(snapshot.agents.find((agent) => agent.status === 'idle').agentId, 'worker-2');
   assert.match(snapshot.limitation, /no authoritative live-agent registry/i);
+  assert.deepEqual(snapshot.flow, {
+    route: 0,
+    dispatch: 1,
+    running: 1,
+    review: 0,
+    done: 0,
+    failed: 0,
+    cancelled: 0,
+  });
+});
+
+test('snapshot flow counts actual stages and terminal outcomes separately', () => {
+  const monitor = new AgentMonitor();
+  monitor.report({
+    agentId: 'routed',
+    name: 'Coordinator',
+    status: 'idle',
+    stage: 'route',
+  });
+  monitor.report({ agentId: 'working', name: 'Worker', status: 'running' });
+  monitor.report({ agentId: 'failed', name: 'Worker', status: 'failed' });
+  monitor.report({ agentId: 'cancelled', name: 'Worker', status: 'cancelled' });
+  monitor.report({ agentId: 'done', name: 'Worker', status: 'completed' });
+
+  assert.deepEqual(monitor.snapshot().flow, {
+    route: 1,
+    dispatch: 0,
+    running: 1,
+    review: 2,
+    done: 1,
+    failed: 1,
+    cancelled: 1,
+  });
+});
+
+test('session events normalize roles and stages without inventing route events', () => {
+  const monitor = new AgentMonitor();
+  const handlers = new Map();
+  monitor.attachSession({
+    on(type, handler) {
+      handlers.set(type, handler);
+      return () => {};
+    },
+  });
+
+  handlers.get('subagent.started')({
+    agentId: 'judge-preflight',
+    data: { agentDisplayName: 'Preflight Quality Judge' },
+    timestamp: '2026-01-01T00:00:00.000Z',
+  });
+  let agent = monitor.snapshot().agents[0];
+  assert.equal(agent.role, 'judge');
+  assert.equal(agent.stage, 'running');
+  assert.deepEqual(monitor.snapshot().flow, {
+    route: 0,
+    dispatch: 0,
+    running: 1,
+    review: 0,
+    done: 0,
+    failed: 0,
+    cancelled: 0,
+  });
+
+  handlers.get('subagent.completed')({
+    agentId: 'judge-preflight',
+    data: { durationMs: 12 },
+    timestamp: '2026-01-01T00:00:01.000Z',
+  });
+  agent = monitor.snapshot().agents[0];
+  assert.equal(agent.stage, 'done');
+  assert.equal(agent.status, 'completed');
+
+  handlers.get('subagent.failed')({
+    agentId: 'judge-preflight',
+    data: { error: 'stale failure event' },
+    timestamp: '2025-12-31T23:59:59.000Z',
+  });
+  agent = monitor.snapshot().agents[0];
+  assert.equal(agent.stage, 'done', 'session events must not regress a completed stage');
+  assert.equal(agent.completedAt, '2026-01-01T00:00:01.000Z');
+
+  handlers.get('subagent.failed')({
+    agentId: 'judge-failed',
+    data: { agentDisplayName: 'Final Review' },
+    timestamp: '2026-01-01T00:00:02.000Z',
+  });
+  const failed = monitor.snapshot().agents.find((item) => item.agentId === 'judge-failed');
+  assert.equal(failed.role, 'judge');
+  assert.equal(failed.stage, 'review');
+  assert.equal(monitor.snapshot().flow.failed, 1);
+});
+
+test('idle filtering defaults to visible work without discarding snapshot data', () => {
+  const agents = [
+    { agentId: 'worker-running', status: 'running' },
+    { agentId: 'worker-idle', status: 'idle' },
+    { agentId: 'worker-completed', status: 'completed' },
+    { agentId: 'worker-idle-2', status: 'idle' },
+  ];
+
+  const hidden = filterAgentVisibility(agents);
+  assert.equal(hidden.idleCount, 2);
+  assert.deepEqual(
+    hidden.visibleAgents.map((agent) => agent.agentId),
+    ['worker-running', 'worker-completed'],
+  );
+  assert.equal(agents.length, 4);
+  assert.equal(agents.filter((agent) => agent.status === 'idle').length, 2);
+  assert.equal(filterAgentVisibility(agents, true).visibleAgents, agents);
+  assert.equal(idleFilterLabel(false, hidden.idleCount), 'Show idle (2)');
+  assert.equal(idleFilterLabel(true, hidden.idleCount), 'Hide idle (2)');
+  assert.equal(visibleSelection('worker-idle', hidden.visibleAgents), '');
+  assert.equal(visibleSelection('worker-running', hidden.visibleAgents), 'worker-running');
+});
+
+test('monitor UI exposes a compact idle filter and no workflow-map eyebrow', async () => {
+  const [index, app] = await Promise.all([
+    readFile(
+      new URL(
+        '../com.github.copilot/extensions/aro-agent-monitor/assets/index.html',
+        import.meta.url,
+      ),
+      'utf8',
+    ),
+    readFile(
+      new URL('../com.github.copilot/extensions/aro-agent-monitor/assets/app.js', import.meta.url),
+      'utf8',
+    ),
+  ]);
+
+  assert.doesNotMatch(index, /Isometric workflow map/);
+  assert.match(index, /id="show-idle"[\s\S]*type="checkbox"/);
+  assert.match(
+    index,
+    /aria-controls="office-canvas office-agent-controls agent-list"/,
+  );
+  assert.match(index, /id="idle-filter-label">Show idle \(0\)/);
+  assert.match(app, /let showIdle = false/);
+  assert.match(app, /office\.update\(visibleAgents, snapshot\.flow\)/);
+  assert.match(app, /latestSnapshot = snapshot/);
+  assert.match(app, /showIdleInput\.addEventListener\('change'/);
+});
+
+test('monitor UI keeps data limitations accessible without the event banner', async () => {
+  const [index, styles, app] = await Promise.all([
+    readFile(
+      new URL(
+        '../com.github.copilot/extensions/aro-agent-monitor/assets/index.html',
+        import.meta.url,
+      ),
+      'utf8',
+    ),
+    readFile(
+      new URL(
+        '../com.github.copilot/extensions/aro-agent-monitor/assets/styles.css',
+        import.meta.url,
+      ),
+      'utf8',
+    ),
+    readFile(
+      new URL('../com.github.copilot/extensions/aro-agent-monitor/assets/app.js', import.meta.url),
+      'utf8',
+    ),
+  ]);
+
+  assert.doesNotMatch(index, /Event-driven visualization/);
+  assert.doesNotMatch(
+    index,
+    /Select an agent or use the status buttons below to focus its details\. The office represents reported and live events; it is a visual map, not direct observation or integrations\./,
+  );
+  assert.match(index, /aria-describedby="limitation"/);
+  assert.match(index, /id="limitation" class="visually-hidden"/);
+  assert.match(styles, /\.visually-hidden/);
+  assert.match(app, /limitation\.textContent = snapshot\.limitation \|\| ''/);
 });
 
 test('workflow office maps agent states and desk positions deterministically', () => {
@@ -78,7 +327,528 @@ test('workflow office maps agent states and desk positions deterministically', (
     color: '#50f6d1',
     action: 'working',
   });
+  assert.deepEqual(
+    judgeReviewTargetFor([
+      { x: 530, y: 370, status: 'running', stage: 'running' },
+      { x: 350, y: 150, status: 'idle', stage: 'review' },
+    ]),
+    { x: 496, y: 348 },
+  );
   assert.equal(statusPresentation('unknown').label, 'Idle');
+  assert.deepEqual(
+    flowTimeline({
+      route: 1,
+      dispatch: 2,
+      running: 3,
+      review: -1,
+      done: 4.9,
+      failed: 99,
+    }).map(({ label, count }) => [label, count]),
+    [
+      ['ROUTE', 1],
+      ['DISPATCH', 2],
+      ['RUNNING', 3],
+      ['REVIEW', 0],
+      ['DONE', 4],
+    ],
+  );
+});
+
+test('timeline strip is removed and office uses supplied agent events', async () => {
+  const [officeSource, app] = await Promise.all([
+    readFile(
+      new URL('../com.github.copilot/extensions/aro-agent-monitor/assets/office.js', import.meta.url),
+      'utf8',
+    ),
+    readFile(
+      new URL('../com.github.copilot/extensions/aro-agent-monitor/assets/app.js', import.meta.url),
+      'utf8',
+    ),
+  ]);
+  assert.doesNotMatch(officeSource, /EVENT-DRIVEN|counts\.idle|'EVENT'/);
+  assert.doesNotMatch(officeSource, /#drawTimeline|FAILED \$\{|CANCELLED \$\{/);
+  assert.doesNotMatch(
+    officeSource,
+    /record\.status === 'completed'\)[\s\S]*?context\.arc/,
+  );
+  assert.match(app, /office\.update\(visibleAgents, snapshot\.flow\)/);
+});
+
+test('workflow office maps statuses to sprite frames and crops transparent margins', () => {
+  assert.equal(robotFrameFor('idle', false, 0), 0);
+  assert.equal(robotFrameFor('idle', false, 180), 0);
+  assert.equal(robotFrameFor('idle', false, 360), 0);
+  assert.equal(robotFrameFor('thinking', false, 999), 4);
+  assert.equal(robotFrameFor('running', false, 0), 2);
+  assert.equal(robotFrameFor('running', false, 599), 2);
+  assert.equal(robotFrameFor('running', false, 600), 3);
+  assert.equal(robotFrameFor('running', false, 1199), 3);
+  assert.equal(robotFrameFor('running', false, 1200), 2);
+  assert.equal(robotFrameFor('completed', false, 999), 7);
+  assert.equal(robotFrameFor('failed', false, 999), 4);
+  assert.equal(robotFrameFor('cancelled', false, 0), 5);
+  assert.equal(robotFrameFor('cancelled', false, 424), 5);
+  assert.equal(robotFrameFor('cancelled', false, 425), 6);
+  assert.equal(robotFrameFor('running', true, 424), 5);
+  assert.equal(robotFrameFor('running', true, 425), 6);
+  assert.equal(robotFrameFor('idle', false, 999, true), 0);
+  assert.equal(robotFrameFor('running', false, 999, true), 2);
+  assert.equal(robotFrameFor('failed', false, 999, true), 4);
+  assert.equal(robotFrameFor('cancelled', false, 999, true), 5);
+
+  const data = new Uint8ClampedArray(16 * 4 * 4);
+  for (const [x, y] of [[2, 1], [3, 2], [10, 1], [12, 3]]) {
+    data[(y * 16 + x) * 4 + 3] = 255;
+  }
+  assert.deepEqual(visibleSpriteBounds({ data, width: 16, height: 4 }, 2), [
+    { x: 2, y: 1, width: 2, height: 2 },
+    { x: 2, y: 1, width: 3, height: 3 },
+  ]);
+});
+
+test('workflow office selects role rows and alpha-crops each sprite cell', () => {
+  assert.equal(robotRoleRowFor('coordinator'), 0);
+  assert.equal(robotRoleRowFor('judge'), 1);
+  assert.equal(robotRoleRowFor('specialist'), 2);
+  assert.equal(robotRoleRowFor('unknown'), 2);
+  assert.ok(robotRoleScaleFor('coordinator') > robotRoleScaleFor('specialist'));
+
+  const width = 17;
+  const height = 8;
+  const data = new Uint8ClampedArray(width * height * 4);
+  const expected = [
+    [0, 0],
+    [9, 0],
+    [0, 3],
+    [9, 3],
+    [0, 5],
+    [9, 5],
+  ];
+  for (const [x, y] of expected) {
+    data[(y * width + x) * 4 + 3] = 32;
+  }
+  data[(1 * width + 16) * 4 + 3] = 15;
+
+  assert.deepEqual(visibleSpriteBounds({ data, width, height }, 2, 3), [
+    { x: 0, y: 0, width: 1, height: 1 },
+    { x: 1, y: 0, width: 1, height: 1 },
+    { x: 0, y: 1, width: 1, height: 1 },
+    { x: 1, y: 1, width: 1, height: 1 },
+    { x: 0, y: 0, width: 1, height: 1 },
+    { x: 1, y: 0, width: 1, height: 1 },
+  ]);
+});
+
+test('workflow office derives clamped perspective and preserves coordinator scale', () => {
+  assert.equal(perspectiveScaleForY(-100, 'specialist'), 0.82);
+  assert.equal(perspectiveScaleForY(100, 'specialist'), 0.82);
+  assert.equal(perspectiveScaleForY(280, 'specialist'), 1);
+  assert.equal(perspectiveScaleForY(448, 'specialist'), 1.16);
+  assert.equal(perspectiveScaleForY(800, 'specialist'), 1.16);
+  assert.ok(perspectiveScaleForY(180, 'specialist') < perspectiveScaleForY(340, 'specialist'));
+  assert.equal(perspectiveScaleForY(280, 'coordinator'), 1.08);
+  assert.equal(perspectiveScaleForY(100, 'coordinator'), 1.08);
+  assert.equal(perspectiveScaleForY(800, 'coordinator'), 1.08);
+  assert.equal(robotRoleScaleFor('coordinator'), 1.08);
+  assert.ok(labelScaleForAgent('specialist', 100) >= 0.92);
+  assert.ok(labelScaleForAgent('specialist', 448) <= 1.05);
+});
+
+test('workflow office depth-sorts agents and keeps hit areas tied to rendered scale', () => {
+  const records = [
+    { y: 390, agent: { agentId: 'front' } },
+    { y: 110, agent: { agentId: 'rear' } },
+    { y: 275, agent: { agentId: 'middle' } },
+  ];
+  assert.deepEqual(
+    depthSortedAgents(records).map(({ agent }) => agent.agentId),
+    ['rear', 'middle', 'front'],
+  );
+  assert.deepEqual(records.map(({ agent }) => agent.agentId), ['front', 'rear', 'middle']);
+
+  const front = agentHitAreaFor(320, 400, 'specialist');
+  const rear = agentHitAreaFor(320, 120, 'specialist');
+  assert.ok(front.width > rear.width);
+  assert.ok(front.height > rear.height);
+  assert.equal(front.x, 320 - front.width / 2);
+  assert.equal(front.y + front.height, 400 + 50 * labelScaleForAgent('specialist', 400));
+});
+
+function pointInPolygon([x, y], polygon) {
+  let inside = false;
+  for (let index = 0, previous = polygon.length - 1; index < polygon.length; previous = index, index += 1) {
+    const [x1, y1] = polygon[index];
+    const [x2, y2] = polygon[previous];
+    if (
+      y1 > y !== y2 > y
+      && x < ((x2 - x1) * (y - y1)) / (y2 - y1) + x1
+    ) {
+      inside = !inside;
+    }
+  }
+  return inside;
+}
+
+function orientation([ax, ay], [bx, by], [cx, cy]) {
+  return (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+}
+
+function segmentsCross(a, b, c, d) {
+  const abC = orientation(a, b, c);
+  const abD = orientation(a, b, d);
+  const cdA = orientation(c, d, a);
+  const cdB = orientation(c, d, b);
+  return abC * abD < 0 && cdA * cdB < 0;
+}
+
+function routeCrossesRoom(route, room) {
+  for (const point of route) {
+    if (pointInPolygon(point, room)) return true;
+  }
+  for (let index = 1; index < route.length; index += 1) {
+    for (let edge = 0; edge < room.length; edge += 1) {
+      if (
+        segmentsCross(
+          route[index - 1],
+          route[index],
+          room[edge],
+          room[(edge + 1) % room.length],
+        )
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function segmentIntersectsRect([ax, ay], [bx, by], rect) {
+  const rectPoints = [
+    [rect.left, rect.top],
+    [rect.right, rect.top],
+    [rect.right, rect.bottom],
+    [rect.left, rect.bottom],
+  ];
+  if (
+    ax >= rect.left && ax <= rect.right && ay >= rect.top && ay <= rect.bottom
+  ) {
+    return true;
+  }
+  if (
+    bx >= rect.left && bx <= rect.right && by >= rect.top && by <= rect.bottom
+  ) {
+    return true;
+  }
+  return rectPoints.some(
+    (point, index) =>
+      segmentsCross([ax, ay], [bx, by], point, rectPoints[(index + 1) % rectPoints.length]),
+  );
+}
+
+test('workflow office secures hologram geometry and reduced-motion behavior', () => {
+  assert.equal(Object.isFrozen(REVIEW_ROOM_GEOMETRY), true);
+  assert.equal(Object.isFrozen(REVIEW_ROOM_GEOMETRY.floor), true);
+  assert.equal(Object.isFrozen(REVIEW_ROOM_GEOMETRY.table), true);
+  assert.equal(Object.isFrozen(REVIEW_ROOM_PAD_GEOMETRY), true);
+  assert.deepEqual(REVIEW_ROOM_GEOMETRY.floor, [
+    [120, 145],
+    [300, 85],
+    [660, 85],
+    [840, 145],
+    [840, 420],
+    [660, 500],
+    [300, 500],
+    [120, 420],
+  ]);
+  assert.deepEqual(REVIEW_ROOM_GEOMETRY.entry, [820, 360, 780, 420]);
+  assert.equal(REVIEW_ROOM_GEOMETRY.table.length, 8);
+  assert.ok(REVIEW_ROOM_GEOMETRY.floor[2][0] > 600);
+  assert.ok(REVIEW_ROOM_GEOMETRY.floor[4][0] > 800);
+  assert.equal(REVIEW_ROOM_PAD_GEOMETRY.length, 12);
+  for (const point of REVIEW_ROOM_PAD_GEOMETRY) {
+    assert.equal(
+      pointInPolygon(point, REVIEW_ROOM_GEOMETRY.floor),
+      true,
+      `work pad must remain on the chamber perimeter: ${JSON.stringify(point)}`,
+    );
+  }
+  for (const [x, y] of REVIEW_ROOM_GEOMETRY.floor) {
+    assert.ok(x >= 0 && x <= 960 && y >= 0 && y <= 576);
+  }
+  assert.ok(
+    REVIEW_ROOM_GEOMETRY.floor[1][1] - REVIEW_ROOM_GEOMETRY.wallHeight >= 0,
+    'the glass wall must remain within the 960x576 map',
+  );
+  assert.equal(OFFICE_DESK_GEOMETRY.length, 12);
+  for (const point of OFFICE_DESK_GEOMETRY) {
+    assert.equal(
+      pointInPolygon(point, REVIEW_ROOM_GEOMETRY.floor),
+      true,
+      `desk must remain inside the larger room: ${JSON.stringify(point)}`,
+    );
+  }
+  for (const [x, y] of OFFICE_DESK_GEOMETRY) {
+    for (const point of [[x - 49, y - 19], [x + 49, y + 40]]) {
+      assert.equal(
+        pointInPolygon(point, REVIEW_ROOM_GEOMETRY.floor),
+        true,
+        `desk footprint must remain inside the chamber: ${JSON.stringify(point)}`,
+      );
+    }
+  }
+  assert.equal(hologramPulse(0), 0.5);
+  assert.notEqual(hologramPulse(1_000), hologramPulse(0));
+  assert.equal(hologramPulse(1_000, true), 0);
+});
+
+test('workflow office anchors roles without covering the chamber table', () => {
+  const tableBounds = {
+    left: Math.min(...REVIEW_ROOM_GEOMETRY.table.map(([x]) => x)),
+    right: Math.max(...REVIEW_ROOM_GEOMETRY.table.map(([x]) => x)),
+    top: Math.min(...REVIEW_ROOM_GEOMETRY.table.map(([, y]) => y)),
+    bottom: Math.max(...REVIEW_ROOM_GEOMETRY.table.map(([, y]) => y)),
+  };
+  const roleTargets = [
+    agentPositionFor('coordinator', 'route', 0),
+    agentPositionFor('judge', 'review', 0),
+    agentPositionFor('judge', 'running', 1),
+  ];
+  for (const target of roleTargets) {
+    const label = {
+      left: target.x - 57,
+      right: target.x + 57,
+      top: target.y + 20,
+      bottom: target.y + 50,
+    };
+    const overlapsTable =
+      label.left < tableBounds.right
+      && label.right > tableBounds.left
+      && label.top < tableBounds.bottom
+      && label.bottom > tableBounds.top;
+    assert.equal(overlapsTable, false, `role label covers the table: ${JSON.stringify(target)}`);
+  }
+  assert.deepEqual(agentPositionFor('coordinator', 'route', 0), { x: 92, y: 414, slot: 0 });
+  assert.deepEqual(agentPositionFor('coordinator', 'dispatch', 0), { x: 480, y: 268, slot: 0 });
+  assert.deepEqual(agentPositionFor('specialist', 'route', 1), { x: 530, y: 340, slot: 1 });
+  assert.deepEqual(agentPositionFor('specialist', 'done', 1, 'completed'), { x: 480, y: 294, slot: 1 });
+  assert.deepEqual(agentPositionFor('specialist', 'running', 1, 'failed'), { x: 92, y: 414, slot: 1 });
+  assert.ok(agentPositionFor('judge', 'review', 0).y < 150);
+  assert.deepEqual(agentPositionFor('specialist', 'running', 1), {
+    x: OFFICE_DESK_GEOMETRY[1][0] - 18,
+    y: OFFICE_DESK_GEOMETRY[1][1],
+    slot: 1,
+  });
+});
+
+test('workflow office uses scaled hit areas for click selection', () => {
+  const originalWindow = globalThis.window;
+  const originalResizeObserver = globalThis.ResizeObserver;
+  const originalRequestAnimationFrame = globalThis.requestAnimationFrame;
+  const originalCancelAnimationFrame = globalThis.cancelAnimationFrame;
+  let clickHandler;
+  let selected = '';
+  const context = {
+    createLinearGradient: () => ({ addColorStop() {} }),
+    createRadialGradient: () => ({ addColorStop() {} }),
+    setTransform() {},
+    fillRect() {},
+    save() {},
+    restore() {},
+    beginPath() {},
+    moveTo() {},
+    lineTo() {},
+    closePath() {},
+    roundRect() {},
+    ellipse() {},
+    arc() {},
+    fill() {},
+    stroke() {},
+    fillText() {},
+    setLineDash() {},
+    translate() {},
+    scale() {},
+  };
+  const canvas = {
+    width: 0,
+    height: 0,
+    getContext: () => context,
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 960, height: 576 }),
+    addEventListener(type, handler) {
+      if (type === 'click') clickHandler = handler;
+    },
+  };
+
+  globalThis.window = {
+    devicePixelRatio: 1,
+    matchMedia: () => ({ matches: true, addEventListener() {} }),
+  };
+  globalThis.ResizeObserver = class {
+    observe() {}
+  };
+  globalThis.requestAnimationFrame = () => 1;
+  globalThis.cancelAnimationFrame = () => {};
+
+  try {
+    const office = new WorkflowOffice(canvas, {
+      onSelect(agentId) {
+        selected = agentId;
+      },
+    });
+    office.update([
+      {
+        agentId: 'worker-front',
+        name: 'Worker Front',
+        task: 'Render perspective',
+        role: 'specialist',
+        stage: 'running',
+        status: 'running',
+      },
+    ]);
+    const record = office.agents.get('worker-front');
+    const expected = agentHitAreaFor(record.x, record.y, record.agent.role);
+    assert.deepEqual(office.hitAreas, [{ id: 'worker-front', ...expected }]);
+
+    clickHandler({
+      clientX: expected.x + expected.width / 2,
+      clientY: expected.y + expected.height / 2,
+    });
+    assert.equal(selected, 'worker-front');
+  } finally {
+    if (originalWindow === undefined) delete globalThis.window;
+    else globalThis.window = originalWindow;
+    if (originalResizeObserver === undefined) delete globalThis.ResizeObserver;
+    else globalThis.ResizeObserver = originalResizeObserver;
+    if (originalRequestAnimationFrame === undefined) delete globalThis.requestAnimationFrame;
+    else globalThis.requestAnimationFrame = originalRequestAnimationFrame;
+    if (originalCancelAnimationFrame === undefined) delete globalThis.cancelAnimationFrame;
+    else globalThis.cancelAnimationFrame = originalCancelAnimationFrame;
+  }
+});
+
+test('workflow office renders one large room with agents inside', () => {
+  const originalWindow = globalThis.window;
+  const originalResizeObserver = globalThis.ResizeObserver;
+  const originalRequestAnimationFrame = globalThis.requestAnimationFrame;
+  const originalCancelAnimationFrame = globalThis.cancelAnimationFrame;
+  const fills = [];
+  const strokes = [];
+  const labels = [];
+  let currentPath = [];
+  let saveDepth = 0;
+
+  const context = {
+    fillStyle: '',
+    strokeStyle: '',
+    createLinearGradient() {
+      return { addColorStop() {} };
+    },
+    createRadialGradient() {
+      return { addColorStop() {} };
+    },
+    setTransform() {},
+    fillRect() {},
+    save() {
+      saveDepth += 1;
+    },
+    restore() {
+      saveDepth -= 1;
+    },
+    beginPath() {
+      currentPath = [];
+    },
+    moveTo(x, y) {
+      currentPath.push([x, y]);
+    },
+    lineTo(x, y) {
+      currentPath.push([x, y]);
+    },
+    closePath() {},
+    roundRect() {},
+    arc() {},
+    fill() {
+      fills.push({ points: [...currentPath], color: this.fillStyle });
+    },
+    stroke() {
+      strokes.push({ points: [...currentPath], color: this.strokeStyle });
+    },
+    fillText(value) {
+      labels.push(value);
+    },
+    setLineDash() {},
+  };
+  const canvas = {
+    width: 0,
+    height: 0,
+    getContext: () => context,
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 960, height: 576 }),
+    addEventListener() {},
+  };
+
+  globalThis.window = {
+    devicePixelRatio: 2,
+    matchMedia: () => ({ matches: true, addEventListener() {} }),
+  };
+  globalThis.ResizeObserver = class {
+    observe() {}
+  };
+  globalThis.requestAnimationFrame = () => 1;
+  globalThis.cancelAnimationFrame = () => {};
+
+  try {
+    const office = new WorkflowOffice(canvas);
+    fills.length = 0;
+    strokes.length = 0;
+    labels.length = 0;
+    office.draw(0);
+
+    const floor = fills.find(({ color }) => color === '#19343ee8');
+    const table = fills.find(({ color }) => color === '#244b56');
+    const glassWalls = fills.filter(({ color }) =>
+      ['#245b654f', '#1f4e5c66', '#1d4b5d66', '#1b45545f', '#214c595f'].includes(color),
+    );
+    const workPads = fills.filter(({ color }) => color === '#15323d');
+    const routes = strokes.filter(({ color }) => color === '#123f4a');
+
+    assert.deepEqual(floor.points, REVIEW_ROOM_GEOMETRY.floor);
+    assert.deepEqual(table.points, REVIEW_ROOM_GEOMETRY.table);
+    assert.equal(glassWalls.length, 5, 'the chamber needs a full rear and side wrap');
+    assert.equal(workPads.length, REVIEW_ROOM_PAD_GEOMETRY.length);
+    assert.equal(table.points.length, 8, 'the platform must be octagonal');
+    assert.ok(labels.includes('REVIEW CHAMBER'));
+    assert.equal(labels.includes('DOCS'), false);
+    assert.equal(labels.includes('CHECKS'), false);
+    assert.equal(labels.includes('CODE'), false);
+    for (const clutter of [
+      'SECURE REVIEW',
+      'SECURE COLLABORATION',
+      'COORDINATION CHAMBER',
+      'COORD',
+      'OPS',
+      'SYNC',
+      'ENTRY',
+    ]) {
+      assert.equal(labels.includes(clutter), false, `unexpected room label: ${clutter}`);
+    }
+    assert.equal(saveDepth, 0);
+    assert.equal(office.agents.size, 0, 'the room must not create fake agents');
+    assert.equal(routes.length, 0, 'the room should not show separate perimeter routing squares');
+    for (const [x, y] of OFFICE_DESK_GEOMETRY) {
+      assert.equal(
+        pointInPolygon([x, y], REVIEW_ROOM_GEOMETRY.floor),
+        true,
+        `agent position must be inside the room: ${JSON.stringify({ x, y })}`,
+      );
+    }
+  } finally {
+    if (originalWindow === undefined) delete globalThis.window;
+    else globalThis.window = originalWindow;
+    if (originalResizeObserver === undefined) delete globalThis.ResizeObserver;
+    else globalThis.ResizeObserver = originalResizeObserver;
+    if (originalRequestAnimationFrame === undefined) delete globalThis.requestAnimationFrame;
+    else globalThis.requestAnimationFrame = originalRequestAnimationFrame;
+    if (originalCancelAnimationFrame === undefined) delete globalThis.cancelAnimationFrame;
+    else globalThis.cancelAnimationFrame = originalCancelAnimationFrame;
+  }
 });
 
 test('monitor UI accepts state updates in timestamp and local sequence order', () => {
@@ -316,6 +1086,31 @@ test('extension declaration actions are bound to extension runtime handlers', as
       assert.equal(action.handler, runtime.actionHandlers[action.name]);
     }
   }
+  const properties =
+    declaration.canvases[0].actions.find(
+      (action) => action.name === 'update_agent_status',
+    ).inputSchema.properties;
+  assert.deepEqual(properties.role.enum, ['coordinator', 'judge', 'specialist']);
+  assert.deepEqual(properties.stage.enum, [
+    'route',
+    'dispatch',
+    'running',
+    'review',
+    'done',
+  ]);
+});
+
+test('visible report form and role-stage controls are absent', async () => {
+  const index = await readFile(
+    new URL('../com.github.copilot/extensions/aro-agent-monitor/assets/index.html', import.meta.url),
+    'utf8',
+  );
+  const app = await readFile(
+    new URL('../com.github.copilot/extensions/aro-agent-monitor/assets/app.js', import.meta.url),
+    'utf8',
+  );
+  assert.doesNotMatch(index, /Report agent status|<form\b|<select name="(?:role|stage)">|name="(?:agentId|status)"|id="form-message"/);
+  assert.doesNotMatch(app, /#status-form|#form-message|FormData|\/api\/status/);
 });
 
 test('ephemeral server validates status input and serves the UI', async () => {
@@ -333,6 +1128,15 @@ test('ephemeral server validates status input and serves the UI', async () => {
     const uiStateModule = await fetch(new URL('/ui-state.js', url));
     assert.equal(uiStateModule.status, 200);
     assert.match(await uiStateModule.text(), /advanceUpdateOrder/);
+    const sprite = await fetch(new URL('/robot-sprites.png', url));
+    assert.equal(sprite.status, 200);
+    assert.equal(sprite.headers.get('content-type'), 'image/png');
+    const spriteBytes = new Uint8Array(await sprite.arrayBuffer());
+    assert.deepEqual([...spriteBytes.subarray(0, 8)], [137, 80, 78, 71, 13, 10, 26, 10]);
+    assert.equal(
+      Number(sprite.headers.get('content-length')),
+      (await readFile(new URL('../com.github.copilot/extensions/aro-agent-monitor/assets/robot-sprites.png', import.meta.url))).length,
+    );
 
     const invalid = await fetch(new URL('/api/status', url), {
       method: 'POST',

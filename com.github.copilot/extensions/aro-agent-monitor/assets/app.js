@@ -2,7 +2,10 @@ import { WorkflowOffice, statusPresentation } from './office.js';
 import {
   advanceUpdateOrder,
   EMPTY_UPDATE_ORDER,
+  filterAgentVisibility,
   focusScrollBehavior,
+  idleFilterLabel,
+  visibleSelection,
 } from './ui-state.js';
 
 const list = document.querySelector('#agent-list');
@@ -12,12 +15,14 @@ const limitation = document.querySelector('#limitation');
 const updatedAt = document.querySelector('#updated-at');
 const officeSummary = document.querySelector('#office-summary');
 const officeControls = document.querySelector('#office-agent-controls');
+const showIdleInput = document.querySelector('#show-idle');
+const showIdleLabel = document.querySelector('#idle-filter-label');
 const canvas = document.querySelector('#office-canvas');
-const form = document.querySelector('#status-form');
-const formMessage = document.querySelector('#form-message');
 let selectedAgentId = '';
 let localUpdateSequence = 0;
 let appliedUpdateOrder = EMPTY_UPDATE_ORDER;
+let latestSnapshot;
+let showIdle = false;
 
 function timeLabel(value) {
   if (!value) return '';
@@ -66,11 +71,12 @@ function renderOfficeControls(agents) {
     button.type = 'button';
     button.className = 'office-agent-button';
     button.dataset.status = agent.status;
+    button.dataset.role = agent.role || 'specialist';
     button.dataset.agentId = agent.agentId;
     button.setAttribute('aria-pressed', String(agent.agentId === selectedAgentId));
     button.setAttribute(
       'aria-label',
-      `${agent.name || agent.agentId}, ${presentation.label}. ${agent.task || presentation.action}`,
+      `${agent.name || agent.agentId}, ${agent.role || 'specialist'}, ${presentation.label}. ${agent.task || presentation.action}`,
     );
     const dot = document.createElement('span');
     dot.className = 'status-dot';
@@ -84,26 +90,49 @@ function renderOfficeControls(agents) {
 }
 
 function render(snapshot) {
+  const allAgents = Array.isArray(snapshot.agents) ? snapshot.agents : [];
+  const { idleCount, visibleAgents } = filterAgentVisibility(allAgents, showIdle);
+  const activeElement = document.activeElement;
+  const focusWasInAgentList = list.contains(activeElement);
+  const focusWasInOfficeControls = officeControls.contains(activeElement);
+  const focusedAgentId =
+    activeElement?.closest?.('[data-agent-id]')?.dataset.agentId || selectedAgentId;
+
+  latestSnapshot = snapshot;
+  selectedAgentId = visibleSelection(selectedAgentId, visibleAgents);
+  office.select(selectedAgentId);
+  showIdleInput.checked = showIdle;
+  showIdleLabel.textContent = idleFilterLabel(showIdle, idleCount);
+
   runningCount.textContent = String(snapshot.runningCount || 0);
   limitation.textContent = snapshot.limitation || '';
   updatedAt.textContent = snapshot.updatedAt ? `Updated ${timeLabel(snapshot.updatedAt)}` : '';
-  const stateCounts = snapshot.agents.reduce((counts, agent) => {
+  const stateCounts = allAgents.reduce((counts, agent) => {
     counts[agent.status] = (counts[agent.status] || 0) + 1;
     return counts;
   }, {});
   const countLabel = Object.entries(stateCounts)
     .map(([status, count]) => `${count} ${status}`)
     .join(' · ');
-  officeSummary.textContent = snapshot.agents.length
-    ? `${snapshot.agents.length} agents · ${countLabel}`
+  const totalLabel = `${allAgents.length} agent${allAgents.length === 1 ? '' : 's'}`;
+  const visibilityLabel =
+    visibleAgents.length === allAgents.length
+      ? totalLabel
+      : `${visibleAgents.length} visible of ${totalLabel}`;
+  officeSummary.textContent = allAgents.length
+    ? `${visibilityLabel} · ${countLabel}`
     : '0 agents · office ready';
   list.replaceChildren();
-  emptyState.hidden = snapshot.agents.length > 0;
+  emptyState.hidden = visibleAgents.length > 0;
+  emptyState.textContent = allAgents.length
+    ? `No visible agents. ${idleCount} idle agent${idleCount === 1 ? ' is' : 's are'} hidden.`
+    : 'Waiting for agent events or status reports.';
 
-  for (const agent of snapshot.agents) {
+  for (const agent of visibleAgents) {
     const card = document.createElement('li');
     card.className = 'agent-card';
     card.dataset.status = agent.status;
+    card.dataset.role = agent.role || 'specialist';
     card.dataset.agentId = agent.agentId;
     card.classList.toggle('is-selected', agent.agentId === selectedAgentId);
 
@@ -124,14 +153,34 @@ function render(snapshot) {
     appendText(card, 'p', agent.task, 'agent-detail');
     appendText(card, 'p', agent.detail, 'agent-detail');
 
-    const metadata = [agent.model, `Source: ${agent.source}`, `ID: ${agent.agentId}`]
+    const metadata = [
+      agent.model,
+      `Role: ${agent.role || 'specialist'}`,
+      `Stage: ${agent.stage || 'dispatch'}`,
+      `Source: ${agent.source}`,
+      `ID: ${agent.agentId}`,
+    ]
       .filter(Boolean)
       .join(' · ');
     appendText(card, 'p', metadata, 'agent-meta');
     list.append(card);
   }
-  office.update(snapshot.agents);
-  renderOfficeControls(snapshot.agents);
+  canvas.setAttribute(
+    'aria-label',
+    `Animated isometric workflow office showing ${visibleAgents.length} of ${allAgents.length} agents`,
+  );
+  office.update(visibleAgents, snapshot.flow);
+  renderOfficeControls(visibleAgents);
+
+  if (focusWasInAgentList || focusWasInOfficeControls) {
+    const candidates = focusWasInAgentList
+      ? list.querySelectorAll('.agent-focus')
+      : officeControls.querySelectorAll('.office-agent-button');
+    const matching = [...candidates].find(
+      (button) => button.closest('[data-agent-id]')?.dataset.agentId === focusedAgentId,
+    );
+    (matching || showIdleInput).focus();
+  }
 }
 
 function applySnapshot(snapshot, sequence = ++localUpdateSequence) {
@@ -146,6 +195,11 @@ const office = new WorkflowOffice(canvas, {
   onSelect(agentId) {
     selectAgent(agentId, { focus: true });
   },
+});
+
+showIdleInput.addEventListener('change', () => {
+  showIdle = showIdleInput.checked;
+  if (latestSnapshot) render(latestSnapshot);
 });
 
 async function fetchState() {
@@ -171,25 +225,3 @@ events.addEventListener('message', (event) => {
   }
 });
 
-form.addEventListener('submit', async (event) => {
-  event.preventDefault();
-  formMessage.textContent = 'Saving…';
-  const data = Object.fromEntries(new FormData(form));
-  for (const key of ['task', 'model', 'detail']) {
-    if (!data[key]) delete data[key];
-  }
-
-  try {
-    const response = await fetch('/api/status', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(data),
-    });
-    const result = await response.json();
-    if (!response.ok) throw new Error(result.error || 'Update failed.');
-    applySnapshot(result);
-    formMessage.textContent = 'Updated.';
-  } catch (error) {
-    formMessage.textContent = error instanceof Error ? error.message : 'Update failed.';
-  }
-});

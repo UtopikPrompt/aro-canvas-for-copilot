@@ -6,6 +6,9 @@ import path from 'node:path';
 
 const assetRoot = path.join(path.dirname(fileURLToPath(import.meta.url)), 'assets');
 const allowedStatuses = new Set(['running', 'idle', 'completed', 'failed', 'cancelled']);
+const allowedRoles = new Set(['coordinator', 'judge', 'specialist']);
+const allowedStages = new Set(['route', 'dispatch', 'running', 'review', 'done']);
+const stageRanks = new Map([...allowedStages].map((stage, index) => [stage, index]));
 const limitation =
   'Live session events are authoritative only from the moment the monitor opens. This host exposes no authoritative live-agent registry for older or cross-session agents; reported statuses are labelled separately.';
 
@@ -24,12 +27,43 @@ function cleanString(value, field, maxLength, { required = false } = {}) {
 
 export class ValidationError extends Error {}
 
+export function inferAgentRole({ agentId, name } = {}) {
+  const identity = `${agentId || ''} ${name || ''}`.trim().toLowerCase();
+  if (identity.includes('aro') || identity.includes('coordinator')) {
+    return 'coordinator';
+  }
+  if (
+    /quality[\s._:-]*judge/.test(identity) ||
+    /(?:^|[\s._:-])(?:judge|preflight)(?:$|[\s._:-])/.test(identity) ||
+    /final[\s._:-]*review/.test(identity)
+  ) {
+    return 'judge';
+  }
+  return 'specialist';
+}
+
+export function deriveAgentStage(status) {
+  if (status === 'running') return 'running';
+  if (status === 'completed') return 'done';
+  if (status === 'failed' || status === 'cancelled') return 'review';
+  return 'dispatch';
+}
+
 export function validateStatusInput(input) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) {
     throw new ValidationError('Input must be an object.');
   }
 
-  const knownKeys = new Set(['agentId', 'name', 'status', 'task', 'model', 'detail']);
+  const knownKeys = new Set([
+    'agentId',
+    'name',
+    'status',
+    'task',
+    'model',
+    'detail',
+    'role',
+    'stage',
+  ]);
   for (const key of Object.keys(input)) {
     if (!knownKeys.has(key)) throw new ValidationError(`Unknown field: ${key}.`);
   }
@@ -41,6 +75,12 @@ export function validateStatusInput(input) {
   if (!allowedStatuses.has(input.status)) {
     throw new ValidationError('status must be running, idle, completed, failed, or cancelled.');
   }
+  if (input.role !== undefined && !allowedRoles.has(input.role)) {
+    throw new ValidationError('role must be coordinator, judge, or specialist.');
+  }
+  if (input.stage !== undefined && !allowedStages.has(input.stage)) {
+    throw new ValidationError('stage must be route, dispatch, running, review, or done.');
+  }
 
   return {
     agentId,
@@ -49,6 +89,8 @@ export function validateStatusInput(input) {
     task: cleanString(input.task, 'task', 500),
     model: cleanString(input.model, 'model', 160),
     detail: cleanString(input.detail, 'detail', 500),
+    role: input.role ?? inferAgentRole(input),
+    stage: input.stage ?? deriveAgentStage(input.status),
   };
 }
 
@@ -84,6 +126,11 @@ export class AgentMonitor {
           agentId,
           name: data.agentDisplayName || data.agentName || 'Agent',
           status: 'running',
+          role: inferAgentRole({
+            agentId,
+            name: data.agentDisplayName || data.agentName || 'Agent',
+          }),
+          stage: 'running',
           task: undefined,
           model: data.model,
           detail: data.agentDescription,
@@ -101,11 +148,19 @@ export class AgentMonitor {
           const agentId = event?.agentId ?? data.toolCallId;
           if (!agentId) return;
           const existing = this.agents.get(agentId);
+          const nextStatus = data.cancelled ? 'cancelled' : status;
           this.#setAgent({
             ...existing,
             agentId,
             name: data.agentDisplayName || data.agentName || existing?.name || 'Agent',
-            status: data.cancelled ? 'cancelled' : status,
+            status: nextStatus,
+            role:
+              existing?.role ||
+              inferAgentRole({
+                agentId,
+                name: data.agentDisplayName || data.agentName || existing?.name || 'Agent',
+              }),
+            stage: deriveAgentStage(nextStatus),
             model: data.model || existing?.model,
             detail:
               data.error ||
@@ -136,7 +191,7 @@ export class AgentMonitor {
     };
     if (value.status === 'running' && !record.startedAt) record.startedAt = now;
     if (['completed', 'failed', 'cancelled'].includes(value.status)) record.completedAt = now;
-    this.#setAgent(record);
+    this.#setAgent(record, { explicitStage: input.stage !== undefined });
     return this.snapshot();
   }
 
@@ -147,11 +202,27 @@ export class AgentMonitor {
         rank(left.status) - rank(right.status) ||
         (right.updatedAt || '').localeCompare(left.updatedAt || ''),
     );
+    const flow = {
+      route: 0,
+      dispatch: 0,
+      running: 0,
+      review: 0,
+      done: 0,
+      failed: 0,
+      cancelled: 0,
+    };
+    for (const agent of agents) {
+      const stage = allowedStages.has(agent.stage) ? agent.stage : deriveAgentStage(agent.status);
+      flow[stage] += 1;
+      if (agent.status === 'failed') flow.failed += 1;
+      if (agent.status === 'cancelled') flow.cancelled += 1;
+    }
     return {
       limitation,
       updatedAt: this.updatedAt,
       runningCount: agents.filter((agent) => agent.status === 'running').length,
       agents,
+      flow,
     };
   }
 
@@ -167,9 +238,38 @@ export class AgentMonitor {
     this.listeners.clear();
   }
 
-  #setAgent(record) {
-    const now = new Date().toISOString();
-    const next = { ...record, updatedAt: now };
+  #setAgent(record, { explicitStage = record.source !== 'session-event' } = {}) {
+    const previousUpdate = Date.parse(this.updatedAt);
+    const now = new Date(Math.max(Date.now(), previousUpdate || 0)).toISOString();
+    const existing = this.agents.get(record.agentId);
+    const role =
+      record.role ??
+      existing?.role ??
+      inferAgentRole({ agentId: record.agentId, name: record.name });
+    const requestedStage = record.stage ?? deriveAgentStage(record.status);
+    const stageRegresses =
+      !explicitStage &&
+      existing?.stage &&
+      (stageRanks.get(existing.stage) ?? -1) > (stageRanks.get(requestedStage) ?? -1);
+    const stage = stageRegresses ? existing.stage : requestedStage;
+    const status = stageRegresses ? existing.status : record.status;
+    const laterTimestamp = (previous, nextValue) => {
+      if (!previous || !nextValue) return nextValue || previous;
+      const previousTime = Date.parse(previous);
+      const nextTime = Date.parse(nextValue);
+      if (Number.isNaN(previousTime)) return nextValue;
+      if (Number.isNaN(nextTime)) return previous;
+      return previousTime > nextTime ? previous : nextValue;
+    };
+    const next = {
+      ...record,
+      role,
+      status,
+      stage,
+      startedAt: laterTimestamp(existing?.startedAt, record.startedAt),
+      completedAt: laterTimestamp(existing?.completedAt, record.completedAt),
+      updatedAt: now,
+    };
     this.agents.set(next.agentId, next);
     this.updatedAt = now;
     this.#notify();
@@ -305,6 +405,7 @@ export class MonitorServer {
       ['app.js', 'app.js'],
       ['office.js', 'office.js'],
       ['ui-state.js', 'ui-state.js'],
+      ['robot-sprites.png', 'robot-sprites.png'],
     ]);
     const fileName = files.get(relative);
     if (!fileName) {
@@ -317,6 +418,7 @@ export class MonitorServer {
       '.html': 'text/html; charset=utf-8',
       '.css': 'text/css; charset=utf-8',
       '.js': 'text/javascript; charset=utf-8',
+      '.png': 'image/png',
     };
     response.writeHead(200, {
       'Content-Type': contentTypes[path.extname(fileName)] || 'application/octet-stream',

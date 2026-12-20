@@ -40,6 +40,14 @@
               "detail": {
                 "type": "string",
                 "maxLength": 500
+              },
+              "role": {
+                "type": "string",
+                "enum": ["coordinator", "judge", "specialist"]
+              },
+              "stage": {
+                "type": "string",
+                "enum": ["route", "dispatch", "running", "review", "done"]
               }
             },
             "required": ["agentId", "name", "status"]

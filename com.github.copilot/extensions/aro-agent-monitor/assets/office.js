@@ -8,17 +8,212 @@ export const STATUS_PRESENTATION = Object.freeze({
   cancelled: { label: 'Cancelled', color: '#ffc766', action: 'departing' },
 });
 
-const DESKS = [
-  [252, 188],
-  [388, 235],
-  [524, 282],
-  [660, 235],
-  [796, 188],
-  [320, 336],
-  [456, 383],
-  [592, 336],
-  [728, 383],
-];
+export const OFFICE_DESK_GEOMETRY = Object.freeze([
+  Object.freeze([280, 190]),
+  Object.freeze([350, 150]),
+  Object.freeze([430, 128]),
+  Object.freeze([530, 128]),
+  Object.freeze([610, 150]),
+  Object.freeze([680, 190]),
+  Object.freeze([700, 270]),
+  Object.freeze([620, 334]),
+  Object.freeze([530, 370]),
+  Object.freeze([430, 370]),
+  Object.freeze([340, 334]),
+  Object.freeze([260, 270]),
+]);
+const DESKS = OFFICE_DESK_GEOMETRY;
+
+const FLOW_STAGES = Object.freeze([
+  Object.freeze({ stage: 'route', label: 'ROUTE', color: '#9cb6ff' }),
+  Object.freeze({ stage: 'dispatch', label: 'DISPATCH', color: '#55dce9' }),
+  Object.freeze({ stage: 'running', label: 'RUNNING', color: '#50f6d1' }),
+  Object.freeze({ stage: 'review', label: 'REVIEW', color: '#ff668c' }),
+  Object.freeze({ stage: 'done', label: 'DONE', color: '#72ff9d' }),
+]);
+
+export function flowTimeline(flow) {
+  return FLOW_STAGES.map(({ stage, label, color }) => {
+    const value = Number(flow?.[stage]);
+    return {
+      stage,
+      label,
+      color,
+      count: Number.isFinite(value) ? Math.max(0, Math.floor(value)) : 0,
+    };
+  });
+}
+
+export const REVIEW_ROOM_GEOMETRY = Object.freeze({
+  floor: Object.freeze([
+    Object.freeze([120, 145]),
+    Object.freeze([300, 85]),
+    Object.freeze([660, 85]),
+    Object.freeze([840, 145]),
+    Object.freeze([840, 420]),
+    Object.freeze([660, 500]),
+    Object.freeze([300, 500]),
+    Object.freeze([120, 420]),
+  ]),
+  wallHeight: 68,
+  entry: Object.freeze([820, 360, 780, 420]),
+  table: Object.freeze([
+    Object.freeze([414, 166]),
+    Object.freeze([450, 146]),
+    Object.freeze([510, 146]),
+    Object.freeze([546, 166]),
+    Object.freeze([546, 198]),
+    Object.freeze([510, 218]),
+    Object.freeze([450, 218]),
+    Object.freeze([414, 198]),
+  ]),
+});
+
+export const REVIEW_ROOM_PAD_GEOMETRY = Object.freeze([
+  Object.freeze([180, 200]),
+  Object.freeze([220, 150]),
+  Object.freeze([300, 116]),
+  Object.freeze([390, 96]),
+  Object.freeze([570, 96]),
+  Object.freeze([660, 116]),
+  Object.freeze([740, 150]),
+  Object.freeze([780, 200]),
+  Object.freeze([780, 320]),
+  Object.freeze([680, 420]),
+  Object.freeze([280, 420]),
+  Object.freeze([180, 320]),
+]);
+
+export function hologramPulse(now, reducedMotion = false) {
+  if (reducedMotion) return 0;
+  return (Math.sin(Math.max(0, now) / 600) + 1) / 2;
+}
+
+const ROBOT_FRAME_COUNT = 8;
+const ROBOT_ROW_COUNT = 3;
+const ROBOT_RUNNING_FRAME_STEP_MS = 600;
+const ROBOT_WALKING_FRAME_STEP_MS = 425;
+const ROBOT_STATUS_FRAMES = Object.freeze({
+  running: [2, 3],
+  idle: [0],
+  thinking: [4],
+  completed: [7],
+  failed: [4],
+  cancelled: [5, 6],
+});
+const ROBOT_ROLE_ROWS = Object.freeze({
+  coordinator: 0,
+  judge: 1,
+  specialist: 2,
+});
+
+export function robotFrameFor(status, moving = false, now = 0, reducedMotion = false) {
+  if (reducedMotion) {
+    if (moving || status === 'cancelled') return 5;
+    if (status === 'running') return 2;
+    if (status === 'failed' || status === 'thinking') return 4;
+    if (status === 'completed') return 7;
+    return 0;
+  }
+  if (moving || status === 'cancelled') {
+    const frames = ROBOT_STATUS_FRAMES.cancelled;
+    return frames[Math.floor(Math.max(0, now) / ROBOT_WALKING_FRAME_STEP_MS) % frames.length];
+  }
+  const frames = ROBOT_STATUS_FRAMES[status] || ROBOT_STATUS_FRAMES.idle;
+  const step = status === 'running' ? ROBOT_RUNNING_FRAME_STEP_MS : 0;
+  return step
+    ? frames[Math.floor(Math.max(0, now) / step) % frames.length]
+    : frames[0];
+}
+
+export function robotRoleRowFor(role) {
+  return ROBOT_ROLE_ROWS[role] ?? ROBOT_ROLE_ROWS.specialist;
+}
+
+export function robotRoleScaleFor(role) {
+  return role === 'coordinator' ? 1.08 : 1;
+}
+
+export function perspectiveScaleForY(y, role) {
+  if (role === 'coordinator') return robotRoleScaleFor(role);
+  const numericY = Number(y);
+  const depthY = Number.isFinite(numericY) ? numericY : 280;
+  if (depthY <= 100) return 0.82;
+  if (depthY <= 280) return 0.82 + ((depthY - 100) / 180) * 0.18;
+  if (depthY < 448) return 1 + ((depthY - 280) / 168) * 0.16;
+  return 1.16;
+}
+
+export function depthSortedAgents(records) {
+  return records
+    .map((record, index) => ({ record, index }))
+    .sort((a, b) => a.record.y - b.record.y || a.index - b.index)
+    .map(({ record }) => record);
+}
+
+export function labelScaleForAgent(role, y) {
+  return Math.min(1.05, Math.max(0.92, perspectiveScaleForY(y, role)));
+}
+
+export function agentHitAreaFor(x, y, role) {
+  const renderScale = perspectiveScaleForY(y, role);
+  const labelScale = labelScaleForAgent(role, y);
+  const halfWidth = Math.max(60 * renderScale, 57 * labelScale);
+  const top = y - 95 * renderScale;
+  const bottom = y + 50 * labelScale;
+  return Object.freeze({
+    x: x - halfWidth,
+    y: top,
+    width: halfWidth * 2,
+    height: bottom - top,
+  });
+}
+
+export function visibleSpriteBounds(
+  imageData,
+  frameCount = ROBOT_FRAME_COUNT,
+  rowCount = 1,
+  threshold = 16,
+) {
+  const { data, width, height } = imageData;
+  const bounds = [];
+
+  for (let row = 0; row < rowCount; row += 1) {
+    const cellTop = Math.floor(row * height / rowCount);
+    const cellBottom = Math.floor((row + 1) * height / rowCount);
+    for (let frame = 0; frame < frameCount; frame += 1) {
+      const cellLeft = Math.floor(frame * width / frameCount);
+      const cellRight = Math.floor((frame + 1) * width / frameCount);
+      const bound = {
+        x: cellRight - cellLeft,
+        y: cellBottom - cellTop,
+        right: -1,
+        bottom: -1,
+      };
+      for (let y = cellTop; y < cellBottom; y += 1) {
+        for (let x = cellLeft; x < cellRight; x += 1) {
+          if (data[(y * width + x) * 4 + 3] < threshold) continue;
+          bound.x = Math.min(bound.x, x - cellLeft);
+          bound.y = Math.min(bound.y, y - cellTop);
+          bound.right = Math.max(bound.right, x - cellLeft);
+          bound.bottom = Math.max(bound.bottom, y - cellTop);
+        }
+      }
+      bounds.push(
+        bound.right < bound.x || bound.bottom < bound.y
+          ? null
+          : {
+              x: bound.x,
+              y: bound.y,
+              width: bound.right - bound.x + 1,
+              height: bound.bottom - bound.y + 1,
+            },
+      );
+    }
+  }
+
+  return bounds;
+}
 
 export function statusPresentation(status) {
   return STATUS_PRESENTATION[STATUSES.has(status) ? status : 'idle'];
@@ -62,6 +257,48 @@ function deskPosition(slot) {
     y: y - overflow * 8,
     slot,
   };
+}
+
+export function agentPositionFor(role, stage, slot = 0, status = '') {
+  if (status === 'failed' || status === 'cancelled') {
+    return Object.freeze({ x: 92, y: 414, slot });
+  }
+  if (role === 'coordinator') {
+    const offset = Math.floor(Math.max(0, slot) / 8) % 2;
+    if (stage === 'route') return Object.freeze({ x: 92, y: 414, slot });
+    return Object.freeze({ x: 480 + offset * 18, y: 268 - offset * 8, slot });
+  }
+  if (role === 'judge') {
+    const lane = Math.max(0, slot) % 2;
+    if (stage === 'done' || status === 'completed') {
+      return Object.freeze({ x: 480 + (lane ? 28 : -28), y: 286, slot });
+    }
+    return Object.freeze({
+      x: lane === 0 ? 346 : 614,
+      y: stage === 'review' ? 142 : 132,
+      slot,
+    });
+  }
+  if (stage === 'route' || stage === 'dispatch') {
+    const lane = Math.max(0, slot) % 2;
+    return Object.freeze({ x: lane === 0 ? 430 : 530, y: 330 + lane * 10, slot });
+  }
+  if (stage === 'done' || status === 'completed') {
+    const lane = Math.max(0, slot) % 3;
+    return Object.freeze({ x: 452 + lane * 28, y: 286 + (lane % 2) * 8, slot });
+  }
+  return deskPosition(slot);
+}
+
+export function judgeReviewTargetFor(specialists) {
+  const specialist = specialists.find(
+    (agent) => agent.status === 'running' || agent.stage === 'running' || agent.stage === 'review',
+  );
+  if (!specialist) return null;
+  return Object.freeze({
+    x: specialist.x - 34,
+    y: specialist.y - 22,
+  });
 }
 
 function polygon(context, points, fill, stroke) {
@@ -130,6 +367,8 @@ export class WorkflowOffice {
     this.selectedId = '';
     this.frame = 0;
     this.hitAreas = [];
+    this.robotSprite = null;
+    this.flow = undefined;
     this.canvas.addEventListener('click', (event) => this.#handleClick(event));
     this.motionQuery.addEventListener?.('change', (event) => {
       this.reducedMotion = event.matches;
@@ -140,10 +379,12 @@ export class WorkflowOffice {
     this.resizeObserver = new ResizeObserver(() => this.resize());
     this.resizeObserver.observe(canvas);
     this.resize();
+    this.#loadRobotSprite();
     this.#loop();
   }
 
-  update(agents) {
+  update(agents, flow) {
+    this.flow = flow;
     const capacity = Math.max(DESKS.length, agents.length);
     const slots = assignDeskSlots(agents.map((agent) => agent.agentId), capacity);
     const currentIds = new Set(agents.map((agent) => agent.agentId));
@@ -151,7 +392,12 @@ export class WorkflowOffice {
       if (!currentIds.has(id)) this.agents.delete(id);
     }
     for (const agent of agents) {
-      const target = deskPosition(slots.get(agent.agentId));
+      const target = agentPositionFor(
+        agent.role,
+        agent.stage,
+        slots.get(agent.agentId),
+        agent.status,
+      );
       const previous = this.agents.get(agent.agentId);
       if (previous) {
         previous.agent = agent;
@@ -171,6 +417,21 @@ export class WorkflowOffice {
           accent: `hsl(${hashAgentId(agent.agentId) % 360} 72% 62%)`,
         });
       }
+    }
+    const specialistRecords = [...this.agents.values()].filter(
+      ({ agent }) => agent.role === 'specialist',
+    );
+    for (const record of this.agents.values()) {
+      if (record.agent.role !== 'judge' || record.agent.stage !== 'review') continue;
+      const target = judgeReviewTargetFor(
+        specialistRecords.map((specialist) => ({
+          x: specialist.target?.x ?? specialist.x ?? 480,
+          y: specialist.target?.y ?? specialist.y ?? 268,
+          status: specialist.status,
+          stage: specialist.agent.stage,
+        })),
+      );
+      if (target) record.target = target;
     }
     this.draw(performance.now());
   }
@@ -197,8 +458,9 @@ export class WorkflowOffice {
     context.setTransform(this.canvas.width / 960, 0, 0, this.canvas.height / 576, 0, 0);
     this.#drawScene(now);
     this.hitAreas = [];
-    for (const record of this.agents.values()) this.#advanceAndDraw(record, now);
-    this.#drawTimeline(now);
+    for (const record of depthSortedAgents([...this.agents.values()])) {
+      this.#advanceAndDraw(record, now);
+    }
     if (this.agents.size === 0) this.#drawEmpty();
     context.restore();
   }
@@ -222,40 +484,34 @@ export class WorkflowOffice {
   #drawScene(now) {
     const context = this.context;
     const gradient = context.createLinearGradient(0, 0, 960, 576);
-    gradient.addColorStop(0, '#09121c');
-    gradient.addColorStop(0.55, '#101d29');
-    gradient.addColorStop(1, '#071019');
+    gradient.addColorStop(0, '#07111a');
+    gradient.addColorStop(0.52, '#0e1c27');
+    gradient.addColorStop(1, '#060e16');
     context.fillStyle = gradient;
     context.fillRect(0, 0, 960, 576);
-    for (let x = -40; x < 1000; x += 42) {
-      line(context, [[x, 82], [x + 520, 576]], '#17303d', 0.7);
-      line(context, [[x + 520, 82], [x, 576]], '#102834', 0.7);
+
+    for (let x = 70; x < 920; x += 210) {
+      line(context, [[x, 32], [x + 300, 548]], '#10243055', 0.7);
     }
 
-    polygon(context, [[110, 116], [480, 54], [874, 116], [504, 430]], '#142833', '#245160');
-    polygon(context, [[110, 116], [504, 430], [504, 448], [110, 132]], '#0b1a23', '#1a3541');
-    polygon(context, [[504, 430], [874, 116], [874, 132], [504, 448]], '#0d1721', '#1a3541');
-    this.#drawRouting(now);
-    this.#drawGlassRoom();
-    this.#drawArtifactNode(168, 122, 'DOCS', 'document');
-    this.#drawArtifactNode(850, 156, 'CHECKS', 'check');
-    this.#drawArtifactNode(112, 310, 'CLOUD', 'cloud');
-    this.#drawArtifactNode(858, 318, 'CODE', 'code');
-    this.#drawArtifactNode(720, 84, 'INSIGHTS', 'chart');
-    for (const desk of DESKS) this.#drawDesk(desk[0], desk[1]);
-    this.#drawEntry();
+    for (let x = 96; x < 890; x += 92) {
+      line(context, [[x, 86], [x + 230, 452]], '#23434b40', 0.8);
+    }
+    for (let x = 190; x < 930; x += 112) {
+      line(context, [[x, 452], [x - 172, 86]], '#18384438', 0.8);
+    }
+
+    this.#drawGlassRoom(now);
   }
 
   #drawRouting(now) {
     const context = this.context;
-    const routes = DESKS.map(([x, y]) => [[x, y + 18], [x - 38, y + 52], [174, 400], [92, 414]]);
-    routes.push(
-      [[168, 122], [232, 166], [252, 188]],
-      [[850, 156], [796, 188], [660, 235]],
-      [[112, 310], [204, 340], [320, 336]],
-      [[858, 318], [790, 350], [728, 383]],
-      [[720, 84], [704, 140], [796, 188]],
-    );
+    const routes = [
+      [[54, 82], [54, 458], [906, 458], [906, 82]],
+      [[154, 76], [54, 76]],
+      [[806, 76], [906, 76]],
+      [[888, 350], [906, 350]],
+    ];
     for (const route of routes) {
       line(context, route, '#123f4a', 8);
       line(context, route, '#2aa7ba', 3);
@@ -267,40 +523,175 @@ export class WorkflowOffice {
     }
   }
 
-  #drawGlassRoom() {
+  #drawGlassRoom(now) {
     const context = this.context;
-    polygon(context, [[436, 116], [582, 92], [690, 130], [544, 168]], '#153541cc', '#48cbd8');
-    polygon(context, [[436, 116], [544, 168], [544, 238], [436, 184]], '#1b657066', '#4ccfdb');
-    polygon(context, [[544, 168], [690, 130], [690, 198], [544, 238]], '#163e4d88', '#4ccfdb');
-    line(context, [[474, 136], [474, 206]], '#7ceff2aa', 1);
-    line(context, [[618, 148], [618, 216]], '#7ceff2aa', 1);
-    polygon(context, [[500, 151], [590, 136], [628, 151], [538, 174]], '#264d59', '#7ad8df');
-    text(context, 'REVIEW ROOM', 560, 101, { size: 10, bold: true, color: '#b8fbf7' });
-    text(context, 'PROTECTED WORKSPACE', 560, 116, { size: 8, color: '#73aeb8' });
+    const floor = REVIEW_ROOM_GEOMETRY.floor;
+    const { wallHeight } = REVIEW_ROOM_GEOMETRY;
+    const pulse = hologramPulse(now, this.reducedMotion);
+
+    context.save();
+    polygon(context, floor, '#19343ee8', '#4a8990');
+    polygon(
+      context,
+      [floor[5], floor[6], [floor[6][0], floor[6][1] + 12], [floor[5][0], floor[5][1] + 12]],
+      '#081923dd',
+      '#1f4650',
+    );
+    polygon(
+      context,
+      [floor[4], floor[5], [floor[5][0], floor[5][1] + 12], [floor[4][0], floor[4][1] + 12]],
+      '#0b1c26dd',
+      '#1f4650',
+    );
+    polygon(
+      context,
+      [floor[6], floor[7], [floor[7][0], floor[7][1] + 12], [floor[6][0], floor[6][1] + 12]],
+      '#0a1d27dd',
+      '#1f4650',
+    );
+
+    const glow = context.createRadialGradient(490, 184, 10, 490, 184, 190);
+    glow.addColorStop(0, `rgba(74, 235, 221, ${0.13 + pulse * 0.07})`);
+    glow.addColorStop(1, '#4de3d900');
+    polygon(context, floor, glow);
+
+    // The wrap walls read as a complete enclosure, with a deliberate gap
+    // across the front ramp rather than a floating rear-room vignette.
+    for (const [bottomA, bottomB, fill] of [
+      [floor[0], floor[1], '#245b654f'],
+      [floor[1], floor[2], '#1f4e5c66'],
+      [floor[2], floor[3], '#1d4b5d66'],
+      [floor[3], floor[4], '#1b45545f'],
+      [floor[7], floor[0], '#214c595f'],
+    ]) {
+      polygon(
+        context,
+        [bottomA, bottomB, [bottomB[0], bottomB[1] - wallHeight], [bottomA[0], bottomA[1] - wallHeight]],
+        fill,
+        '#63dfe3',
+      );
+    }
+
+    for (const points of [
+      [[302, 146], [406, 108], [554, 108], [658, 146], [648, 284], [312, 284], [262, 242]],
+      [[332, 148], [420, 122], [540, 122], [628, 148], [620, 268], [340, 268], [290, 242]],
+    ]) {
+      polygon(context, points, null, '#3f8f9666');
+    }
+    line(context, [[332, 148], [620, 268]], '#265d6666', 1);
+    line(context, [[628, 148], [340, 268]], '#265d6666', 1);
+    line(context, [[480, 108], [480, 284]], '#265d6655', 1);
+    for (const x of [364, 416, 544, 596]) {
+      line(context, [[x, 118], [x + (480 - x) * 0.42, 286]], '#265d6650', 1);
+    }
+
+    for (const wallPath of [
+      floor.slice(0, 5).map(([x, y]) => [x, y - wallHeight]),
+      [floor[7], floor[0]].map(([x, y]) => [x, y - wallHeight]),
+    ]) {
+      line(context, wallPath, '#122d38', 8);
+      line(context, wallPath, '#9af5ed', 2);
+    }
+
+    for (const bottom of [floor[0], floor[1], floor[2], floor[3], floor[4], floor[7]]) {
+      const top = [bottom[0], bottom[1] - wallHeight];
+      line(context, [bottom, top], '#13343f', 6);
+      line(context, [bottom, top], '#b0fff4', 2);
+    }
+
+    for (const [x, y] of REVIEW_ROOM_PAD_GEOMETRY) this.#drawWorkPad(x, y);
+    this.#drawServerBank(414, 116);
+    this.#drawServerBank(436, 108);
+    this.#drawServerBank(458, 102);
+    this.#drawReviewConsole(344, 232);
+
+    polygon(
+      context,
+      [[414, 198], [450, 218], [510, 218], [546, 198], [546, 210], [510, 230], [450, 230], [414, 210]],
+      '#102630',
+      '#315c64',
+    );
+    polygon(context, REVIEW_ROOM_GEOMETRY.table, '#244b56', '#81dfe0');
+    context.save();
+    context.shadowColor = '#4de3d9';
+    context.shadowBlur = 8 + pulse * 10;
+    polygon(context, [[426, 178], [450, 164], [510, 164], [534, 178], [534, 194], [510, 208], [450, 208], [426, 194]], null, '#72e8e1');
+    polygon(context, [[438, 178], [456, 168], [504, 168], [522, 178], [522, 191], [504, 200], [456, 200], [438, 191]], '#28666c', '#b2fff6');
+    polygon(context, [[450, 178], [480, 162], [510, 178], [480, 194]], '#2f7880', '#9afff4');
+    line(context, [[456, 178], [480, 166], [504, 178]], '#b8fff8', 2);
+    polygon(
+      context,
+      [[456, 143], [480, 132], [504, 143], [480, 155]],
+      `rgba(86, 242, 226, ${0.22 + pulse * 0.12})`,
+      '#8ffff4',
+    );
+    const lift = Math.round(pulse * 3);
+    polygon(
+      context,
+      [[461, 118 - lift], [480, 108 - lift], [499, 118 - lift], [480, 128 - lift]],
+      `rgba(55, 223, 214, ${0.13 + pulse * 0.13})`,
+      '#67e9e2',
+    );
+    line(context, [[480, 111], [480, 157]], '#4ce8dc', 2);
+    context.restore();
+
+    rect(context, 365, 30, 230, 30, '#071721ee', 4);
+    line(context, [[365, 30], [410, 30], [450, 24], [510, 24], [550, 30], [595, 30]], '#4edbd5', 2);
+    line(context, [[365, 60], [595, 60]], '#1b6570', 3);
+    text(context, 'REVIEW CHAMBER', 480, 45, {
+      size: 12,
+      bold: true,
+      color: '#d2fffb',
+    });
+
+    context.restore();
+  }
+
+  #drawReviewConsole(x, y) {
+    const context = this.context;
+    polygon(context, [[x - 22, y], [x, y - 8], [x + 23, y], [x + 1, y + 9]], '#17333e', '#4ccfce');
+    polygon(context, [[x - 22, y], [x + 1, y + 9], [x + 1, y + 16], [x - 22, y + 7]], '#10232d', '#315c64');
+    polygon(context, [[x - 8, y - 4], [x + 8, y - 4], [x + 17, y], [x, y + 5]], '#0b252d', '#69e9df');
+  }
+
+  #drawServerBank(x, y) {
+    const context = this.context;
+    polygon(context, [[x - 9, y], [x, y - 4], [x + 10, y], [x + 1, y + 5]], '#172f39', '#4fb7bb');
+    line(context, [[x - 6, y - 8], [x - 6, y + 5]], '#2b6470', 5);
+    line(context, [[x + 6, y - 8], [x + 6, y + 5]], '#2b6470', 5);
+  }
+
+  #drawWorkPad(x, y) {
+    polygon(
+      this.context,
+      [[x - 14, y], [x - 5, y - 4], [x + 10, y - 1], [x + 1, y + 5]],
+      '#15323d',
+      '#55cbd0',
+    );
   }
 
   #drawArtifactNode(x, y, label, kind) {
     const context = this.context;
     context.save();
     context.shadowColor = '#38e8d2';
-    context.shadowBlur = 14;
-    polygon(context, [[x - 34, y], [x, y - 18], [x + 34, y], [x, y + 18]], '#112d37', '#42dfd0');
+    context.shadowBlur = 9;
+    polygon(context, [[x - 25, y], [x, y - 13], [x + 25, y], [x, y + 13]], '#112d37', '#42dfd0');
     context.restore();
-    line(context, [[x - 14, y - 5], [x + 2, y - 12], [x + 15, y - 5]], '#8ef8eb', 2);
+    line(context, [[x - 11, y - 4], [x + 1, y - 9], [x + 11, y - 4]], '#8ef8eb', 2);
     if (kind === 'check') {
-      line(context, [[x - 10, y + 2], [x - 3, y + 8], [x + 12, y - 5]], '#72ff9d', 3);
+      line(context, [[x - 8, y + 2], [x - 2, y + 6], [x + 9, y - 4]], '#72ff9d', 3);
     } else if (kind === 'cloud') {
-      line(context, [[x - 15, y], [x - 8, y - 9], [x + 2, y - 10], [x + 12, y - 3], [x + 18, y + 3]], '#8adfff', 3);
+      line(context, [[x - 11, y], [x - 6, y - 7], [x + 1, y - 7], [x + 9, y - 2], [x + 13, y + 2]], '#8adfff', 3);
     } else if (kind === 'chart') {
-      line(context, [[x - 14, y + 7], [x - 7, y], [x + 1, y + 4], [x + 14, y - 8]], '#72ff9d', 3);
+      line(context, [[x - 10, y + 5], [x - 5, y], [x, y + 3], [x + 10, y - 6]], '#72ff9d', 3);
     } else if (kind === 'code') {
-      text(context, '<>', x, y + 1, { size: 12, bold: true, color: '#b3c8ff' });
+      text(context, '<>', x, y + 1, { size: 10, bold: true, color: '#b3c8ff' });
     } else {
-      line(context, [[x - 13, y], [x + 9, y]], '#8ef8eb', 2);
-      line(context, [[x - 13, y + 6], [x + 2, y + 6]], '#8ef8eb', 2);
+      line(context, [[x - 10, y], [x + 7, y]], '#8ef8eb', 2);
+      line(context, [[x - 10, y + 5], [x + 2, y + 5]], '#8ef8eb', 2);
     }
-    rect(context, x - 46, y + 24, 92, 18, '#08131bd9', 3);
-    text(context, label, x, y + 33, { size: 8, bold: true, color: '#a8d8df' });
+    rect(context, x - 37, y + 17, 74, 16, '#08131bd9', 3);
+    text(context, label, x, y + 25, { size: 7, bold: true, color: '#a8d8df' });
   }
 
   #drawDesk(x, y) {
@@ -321,8 +712,9 @@ export class WorkflowOffice {
   }
 
   #advanceAndDraw(record, now) {
-    const targetX = record.status === 'cancelled' ? 92 : record.target.x;
-    const targetY = record.status === 'cancelled' ? 414 : record.target.y;
+    const terminalExit = record.status === 'cancelled' || record.status === 'failed';
+    const targetX = terminalExit ? 92 : record.target.x;
+    const targetY = terminalExit ? 414 : record.target.y;
     if (!this.reducedMotion) {
       const distance = Math.hypot(targetX - record.x, targetY - record.y);
       if (distance > 0.5) {
@@ -340,54 +732,159 @@ export class WorkflowOffice {
     const presentation = statusPresentation(record.status);
     const x = record.x;
     const y = record.y + (moving && !this.reducedMotion ? Math.sin(now / 90) * 2 : 0);
+    const renderScale = perspectiveScaleForY(y, record.agent.role);
+    const labelScale = labelScaleForAgent(record.agent.role, y);
     const selected = record.agent.agentId === this.selectedId;
+    context.save();
+    context.fillStyle = '#02070acc';
+    context.beginPath();
+    context.ellipse(
+      x,
+      y + 8 * renderScale,
+      25 * renderScale,
+      7 * renderScale,
+      0,
+      0,
+      Math.PI * 2,
+    );
+    context.fill();
+    context.restore();
     context.save();
     context.shadowColor = presentation.color;
     context.shadowBlur = selected ? 18 : 8;
-    polygon(context, [[x - 18, y + 2], [x, y - 9], [x + 19, y + 2], [x, y + 14]], '#18333d', presentation.color);
+    polygon(
+      context,
+      [
+        [x - 18 * renderScale, y + 2 * renderScale],
+        [x, y - 9 * renderScale],
+        [x + 19 * renderScale, y + 2 * renderScale],
+        [x, y + 14 * renderScale],
+      ],
+      '#18333d',
+      presentation.color,
+    );
     context.restore();
-    const bob = this.reducedMotion ? 0 : Math.round(Math.sin(now / 220 + hashAgentId(record.agent.agentId)) * 2);
-    rect(context, x - 11, y - 35 + bob, 22, 21, '#a8d9dc', 6);
-    rect(context, x - 7, y - 29 + bob, 14, 8, '#102630', 3);
-    rect(context, x - 5, y - 27 + bob, 4, 3, presentation.color, 1);
-    rect(context, x + 1, y - 27 + bob, 4, 3, presentation.color, 1);
-    line(context, [[x, y - 36 + bob], [x, y - 44 + bob]], '#6fd9d1', 2);
-    rect(context, x - 2, y - 47 + bob, 4, 4, presentation.color, 2);
-    line(context, [[x - 10, y - 13], [x - 22, y + 1], [x - 31, y - 5]], '#83bdc5', 5);
-    line(context, [[x + 10, y - 13], [x + 22, y + 1], [x + 31, y - 6]], '#83bdc5', 5);
-    this.#drawStateGlyph(record, x, y, now, moving);
-    rect(context, x - 57, y + 20, 114, 30, '#07121adf', 5);
-    rect(context, x - 57, y + 20, 4, 30, presentation.color);
-    text(context, truncate(record.agent.name || record.agent.agentId, 17), x + 3, y + 31, {
-      size: 9,
+    const calmStatus = record.status === 'idle' || record.status === 'completed';
+    const bob =
+      this.reducedMotion || calmStatus
+        ? 0
+        : Math.round(Math.sin(now / 220 + hashAgentId(record.agent.agentId)) * 2);
+    if (!this.#drawRobotSprite(record, x, y, now, moving, bob, presentation, renderScale)) {
+      this.#drawProceduralRobot(x, y, bob, presentation, renderScale);
+    }
+    context.save();
+    context.translate(x, y);
+    context.scale(renderScale, renderScale);
+    this.#drawStateGlyph(record, 0, 0, now, moving);
+    context.restore();
+    rect(context, x - 57 * labelScale, y + 20 * labelScale, 114 * labelScale, 30 * labelScale, '#07121adf', 5);
+    rect(context, x - 57 * labelScale, y + 20 * labelScale, 4 * labelScale, 30 * labelScale, presentation.color);
+    text(context, truncate(record.agent.name || record.agent.agentId, 17), x + 3 * labelScale, y + 31 * labelScale, {
+      size: Math.round(9 * labelScale),
       bold: true,
       color: '#effcff',
     });
-    text(context, truncate(record.agent.task || presentation.action, 21), x + 3, y + 43, {
-      size: 7,
+    text(context, truncate(record.agent.task || presentation.action, 21), x + 3 * labelScale, y + 43 * labelScale, {
+      size: Math.round(7 * labelScale),
       color: presentation.color,
     });
-    this.hitAreas.push({ id: record.agent.agentId, x: x - 60, y: y - 55, width: 120, height: 108 });
+    this.hitAreas.push({ id: record.agent.agentId, ...agentHitAreaFor(x, y, record.agent.role) });
+  }
+
+  #drawProceduralRobot(x, y, bob, presentation, scale) {
+    const context = this.context;
+    context.save();
+    context.translate(x, y);
+    context.scale(scale, scale);
+    rect(context, -11, -35 + bob, 22, 21, '#a8d9dc', 6);
+    rect(context, -7, -29 + bob, 14, 8, '#102630', 3);
+    rect(context, -5, -27 + bob, 4, 3, presentation.color, 1);
+    rect(context, 1, -27 + bob, 4, 3, presentation.color, 1);
+    line(context, [[0, -36 + bob], [0, -44 + bob]], '#6fd9d1', 2);
+    rect(context, -2, -47 + bob, 4, 4, presentation.color, 2);
+    line(context, [[-10, -13], [-22, 1], [-31, -5]], '#83bdc5', 5);
+    line(context, [[10, -13], [22, 1], [31, -6]], '#83bdc5', 5);
+    context.restore();
+  }
+
+  #drawRobotSprite(record, x, y, now, moving, bob, presentation, perspectiveScale) {
+    if (!this.robotSprite) return false;
+    const frame = robotFrameFor(record.status, moving, now, this.reducedMotion);
+    const row = robotRoleRowFor(record.agent.role);
+    const bound = this.robotSprite.bounds[row * ROBOT_FRAME_COUNT + frame];
+    if (!bound) return false;
+    const context = this.context;
+    const scale = Math.min(70 / bound.width, 92 / bound.height) * perspectiveScale;
+    const width = bound.width * scale;
+    const height = bound.height * scale;
+    const cellLeft = Math.floor(frame * this.robotSprite.width / ROBOT_FRAME_COUNT);
+    const cellTop = Math.floor(row * this.robotSprite.height / ROBOT_ROW_COUNT);
+    context.save();
+    context.imageSmoothingEnabled = false;
+    context.shadowColor = presentation.color;
+    context.shadowBlur = record.agent.agentId === this.selectedId ? 18 : 8;
+    context.drawImage(
+      this.robotSprite.image,
+      cellLeft + bound.x,
+      cellTop + bound.y,
+      bound.width,
+      bound.height,
+      x - width / 2,
+      y + 14 * perspectiveScale - height + bob * perspectiveScale,
+      width,
+      height,
+    );
+    context.restore();
+    return true;
+  }
+
+  #loadRobotSprite() {
+    if (typeof Image === 'undefined') return;
+    const image = new Image();
+    image.onload = () => {
+      try {
+        const width = image.naturalWidth;
+        const height = image.naturalHeight;
+        if (!width || !height) return;
+        const analysisCanvas =
+          typeof OffscreenCanvas === 'function'
+            ? new OffscreenCanvas(width, height)
+            : globalThis.document?.createElement('canvas');
+        if (!analysisCanvas) return;
+        analysisCanvas.width = width;
+        analysisCanvas.height = height;
+        const analysisContext = analysisCanvas.getContext('2d');
+        if (!analysisContext) return;
+        analysisContext.drawImage(image, 0, 0);
+        const bounds = visibleSpriteBounds(
+          analysisContext.getImageData(0, 0, analysisCanvas.width, analysisCanvas.height),
+          ROBOT_FRAME_COUNT,
+          ROBOT_ROW_COUNT,
+        );
+        if (bounds.every((bound) => bound === null)) return;
+        this.robotSprite = { image, bounds, width, height };
+        this.draw(performance.now());
+      } catch {
+        this.robotSprite = null;
+      }
+    };
+    image.onerror = () => {
+      this.robotSprite = null;
+    };
+    image.src = '/robot-sprites.png';
   }
 
   #drawStateGlyph(record, x, y, now, moving) {
     const context = this.context;
     const presentation = statusPresentation(record.status);
     if (record.status === 'running' && !moving) {
-      const offset = this.reducedMotion ? 0 : Math.floor(now / 180) % 4;
+      const offset = this.reducedMotion ? 0 : Math.floor(now / 600) % 2;
       for (let index = 0; index < 3; index += 1) {
         rect(context, x + 24, y - 20 - index * 7 - offset, 5, 3, '#50f6d1', 1);
       }
     } else if (record.status === 'idle') {
-      const dots = this.reducedMotion ? 3 : (Math.floor(now / 430) % 3) + 1;
-      text(context, '•'.repeat(dots), x + 28, y - 30, { size: 12, color: '#9cb6ff' });
+      text(context, '•', x + 28, y - 30, { size: 12, color: '#9cb6ff' });
     } else if (record.status === 'completed') {
-      const radius = this.reducedMotion ? 18 : 15 + (Math.floor(now / 700) % 3) * 3;
-      context.strokeStyle = presentation.color;
-      context.lineWidth = 2;
-      context.beginPath();
-      context.arc(x, y - 18, radius, 0, Math.PI * 2);
-      context.stroke();
       text(context, '✓', x + 31, y - 34, { size: 15, bold: true, color: presentation.color });
     } else if (record.status === 'failed') {
       rect(context, x + 21, y - 51, 22, 22, '#4a1423', 3);
@@ -395,37 +892,6 @@ export class WorkflowOffice {
     } else if (record.status === 'cancelled') {
       line(context, [[x + 22, y - 28], [x + 38, y - 40], [x + 38, y - 30]], presentation.color, 3);
     }
-  }
-
-  #drawTimeline() {
-    const context = this.context;
-    const counts = [...this.agents.values()].reduce((total, record) => {
-      total[record.status] = (total[record.status] || 0) + 1;
-      return total;
-    }, {});
-    const stages = [
-      ['EVENT', (counts.idle || 0) + (counts.running || 0), '#55dce9'],
-      ['RUN', counts.running || 0, '#50f6d1'],
-      ['REVIEW', counts.failed || 0, '#ff668c'],
-      ['DONE', counts.completed || 0, '#72ff9d'],
-    ];
-    rect(context, 82, 472, 796, 62, '#07121ae8', 8);
-    line(context, [[130, 502], [814, 502]], '#24434f', 3);
-    stages.forEach(([label, count, color], index) => {
-      const x = 130 + index * 228;
-      context.fillStyle = count > 0 ? color : '#183541';
-      context.beginPath();
-      context.arc(x, 502, count > 0 ? 8 : 6, 0, Math.PI * 2);
-      context.fill();
-      text(context, label, x, 521, { size: 8, bold: true, color: '#9bb2bc' });
-      text(context, String(count).padStart(2, '0'), x, 486, { size: 8, color });
-    });
-    text(context, 'EVENT-DRIVEN PROCESS', 790, 486, {
-      size: 8,
-      align: 'right',
-      bold: true,
-      color: '#5f8791',
-    });
   }
 
   #drawEmpty() {
