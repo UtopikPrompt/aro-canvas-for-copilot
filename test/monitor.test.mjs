@@ -287,6 +287,11 @@ test('live tool events create action-focused agent activity text', () => {
 
 test('session events normalize roles and stages without inventing route events', () => {
   const monitor = new AgentMonitor();
+  const baseMs = Date.now();
+  const startedAt = new Date(baseMs).toISOString();
+  const completedAt = new Date(baseMs + 1000).toISOString();
+  const staleFailedAt = new Date(baseMs - 1000).toISOString();
+  const otherFailedAt = new Date(baseMs + 2000).toISOString();
   const handlers = new Map();
   monitor.attachSession({
     on(type, handler) {
@@ -298,7 +303,7 @@ test('session events normalize roles and stages without inventing route events',
   handlers.get('subagent.started')({
     agentId: 'judge-preflight',
     data: { agentDisplayName: 'Preflight Quality Judge' },
-    timestamp: '2026-01-01T00:00:00.000Z',
+    timestamp: startedAt,
   });
   let agent = monitor.snapshot().agents[0];
   assert.equal(agent.role, 'judge');
@@ -316,7 +321,7 @@ test('session events normalize roles and stages without inventing route events',
   handlers.get('subagent.completed')({
     agentId: 'judge-preflight',
     data: { durationMs: 12 },
-    timestamp: '2026-01-01T00:00:01.000Z',
+    timestamp: completedAt,
   });
   agent = monitor.snapshot().agents[0];
   assert.equal(agent.stage, 'done');
@@ -325,16 +330,16 @@ test('session events normalize roles and stages without inventing route events',
   handlers.get('subagent.failed')({
     agentId: 'judge-preflight',
     data: { error: 'stale failure event' },
-    timestamp: '2025-12-31T23:59:59.000Z',
+    timestamp: staleFailedAt,
   });
   agent = monitor.snapshot().agents[0];
   assert.equal(agent.stage, 'done', 'session events must not regress a completed stage');
-  assert.equal(agent.completedAt, '2026-01-01T00:00:01.000Z');
+  assert.equal(agent.completedAt, completedAt);
 
   handlers.get('subagent.failed')({
     agentId: 'judge-failed',
     data: { agentDisplayName: 'Final Review' },
-    timestamp: '2026-01-01T00:00:02.000Z',
+    timestamp: otherFailedAt,
   });
   const failed = monitor.snapshot().agents.find((item) => item.agentId === 'judge-failed');
   assert.equal(failed.role, 'judge');
