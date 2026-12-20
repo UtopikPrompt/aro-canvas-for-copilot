@@ -6,6 +6,12 @@
       "type": "npm",
       "script": "preview",
       "isBackground": true,
+      "options": {
+        "env": {
+          "ARO_PREVIEW_PORT": "4173",
+          "ARO_PREVIEW_FALLBACK_PORT": "4174"
+        }
+      },
       "problemMatcher": {
         "owner": "aro-preview",
         "pattern": {

@@ -2,17 +2,22 @@
   "version": "0.2.0",
   "configurations": [
     {
-      "name": "Aro: Live preview",
+      "name": "Aro: F5 preview",
       "type": "pwa-node",
       "request": "launch",
       "cwd": "${workspaceFolder}",
       "runtimeExecutable": "npm",
-      "runtimeArgs": ["run", "preview", "--", "--port", "4173"],
+      "runtimeArgs": ["run", "preview"],
+      "env": {
+        "ARO_PREVIEW_PORT": "4173",
+        "ARO_PREVIEW_FALLBACK_PORT": "4174"
+      },
       "console": "integratedTerminal",
       "serverReadyAction": {
         "pattern": "Aro live preview ready at (http://127\\.0\\.0\\.1:[0-9]+)/",
         "uriFormat": "%s",
-        "action": "openExternally"
+        "action": "openIntegratedBrowser",
+        "killOnServerStop": true
       },
       "skipFiles": ["<node_internals>/**"]
     },
