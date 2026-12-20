@@ -6,11 +6,12 @@
       "type": "pwa-node",
       "request": "launch",
       "cwd": "${workspaceFolder}",
-      "runtimeExecutable": "npm",
-      "runtimeArgs": ["run", "preview"],
+      "program": "${workspaceFolder}/scripts/preview.mjs",
+      "autoAttachChildProcesses": false,
       "env": {
         "ARO_PREVIEW_PORT": "4173",
-        "ARO_PREVIEW_FALLBACK_PORT": "4174"
+        "ARO_PREVIEW_FALLBACK_PORT": "4174",
+        "ARO_PREVIEW_STRICT_PORT": "1"
       },
       "console": "integratedTerminal",
       "serverReadyAction": {

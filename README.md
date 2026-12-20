@@ -1,22 +1,43 @@
 # aro-canvas-for-copilot
 
-## Preview the canvas
+## Aro Agent Monitor
 
-Run `npm run preview` and open the URL printed by the command. The preview tries
-`http://127.0.0.1:4173/` first and, if that port is occupied, uses the configured
-fallback `http://127.0.0.1:4174/`. Set `ARO_PREVIEW_PORT` and
-`ARO_PREVIEW_FALLBACK_PORT`, or pass `--port` and `--fallback-port`, to override
-them. If both ports are occupied, the preview asks the operating system for an
-available temporary port.
+**Aro Agent Monitor** is the `aro-agent-monitor` Copilot canvas. It turns
+live session events and validated agent status reports into an animated
+isometric workflow office, with a running count and agent cards showing each
+agent's task, details, role, stage, model, and status. The monitor shows Aro as
+the local coordinator and tracks specialist and judge activity in the current
+session. Idle agents can be hidden, and completed, failed, or cancelled agents
+remain visible briefly after they finish.
 
-In VS Code, select **Aro: F5 preview** and press F5. This launches the Node
-preview under the debugger, waits for the selected URL to become ready, and
-opens that exact URL in VS Code's embedded browser. Node breakpoints work; this
-workflow does not provide browser-source debugging.
+## Get the canvas from the Aro Marketplace
 
-The F5 preview injects a preview-only EventSource reload client into the served
-HTML. Changes under the canvas `assets` directory (HTML, CSS, JavaScript, and
-supported image formats) automatically reload the browser. The production
-canvas does not receive the injection or reload endpoint. Node preview/server
-source changes are not watched; restart the server debug configuration for
-those changes.
+### VS Code
+
+1. Open the **Agent Customizations** editor and select **Browse**.
+2. Open the marketplace settings and add `UtopikPrompt/aro-marketplace`.
+3. Select **Aro Agent Monitor** from the catalog and install it.
+
+You can also configure the marketplace in VS Code settings:
+
+```json
+{
+  "chat.plugins.marketplaces": [
+    "UtopikPrompt/aro-marketplace"
+  ]
+}
+```
+
+### GitHub Copilot CLI
+
+```shell
+copilot plugin marketplace add UtopikPrompt/aro-marketplace
+copilot plugin install aro-agent-monitor@aro-marketplace
+```
+
+After installation, open **Aro Agent Monitor** from the available canvases in a
+Copilot session.
+
+Installing from the Marketplace is the recommended way to obtain the canvas;
+the local preview instructions below are for development and do not install
+the Marketplace package.

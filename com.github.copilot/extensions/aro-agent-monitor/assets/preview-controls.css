@@ -1,0 +1,53 @@
+#aro-preview-controls {
+  position: fixed;
+  z-index: 1000;
+  right: .75rem;
+  bottom: .75rem;
+  display: flex;
+  max-width: calc(100vw - 1.5rem);
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .35rem;
+  padding: .5rem;
+  border: 1px solid #4f737e;
+  border-radius: .6rem;
+  background: #07111aee;
+  color: #eef5fa;
+  box-shadow: 0 .5rem 1.5rem #0008;
+  font: 12px Inter, ui-sans-serif, system-ui, sans-serif;
+}
+
+#aro-preview-controls button {
+  width: auto;
+  min-height: 1.8rem;
+  padding: .25rem .45rem;
+  border: 1px solid #4f737e;
+  border-radius: .35rem;
+  background: #17313b;
+  color: #eef5fa;
+}
+
+#aro-preview-controls label {
+  display: flex;
+  align-items: center;
+  gap: .25rem;
+  margin: 0;
+}
+
+#aro-preview-controls select {
+  min-height: 1.8rem;
+  padding: .2rem;
+  background: #10212c;
+  color: #eef5fa;
+}
+
+#aro-preview-controls input {
+  width: auto;
+  min-height: auto;
+  margin: 0;
+}
+
+#aro-preview-controls output {
+  color: #b8c8d8;
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+}

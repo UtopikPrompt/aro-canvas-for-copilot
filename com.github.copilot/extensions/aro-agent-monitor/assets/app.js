@@ -206,7 +206,7 @@ function render(snapshot) {
   }
   canvas.setAttribute(
     'aria-label',
-    `Animated isometric workflow office showing ${visibleAgents.length} of ${allAgents.length} agents`,
+    `Animated isometric workflow office showing ${visibleAgents.length} of ${allAgents.length} agents, with coordinator Aro as a cyan hologram on the center stand`,
   );
   office.update(visibleAgents, snapshot.flow);
   renderOfficeControls(visibleAgents);
