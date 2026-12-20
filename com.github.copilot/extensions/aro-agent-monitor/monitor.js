@@ -306,8 +306,9 @@ async function readJson(request) {
 }
 
 export class MonitorServer {
-  constructor(monitor) {
+  constructor(monitor, port = 0) {
     this.monitor = monitor;
+    this.port = port;
     this.server = undefined;
     this.url = undefined;
     this.clients = new Set();
@@ -318,7 +319,7 @@ export class MonitorServer {
     const server = createServer((request, response) => this.#handle(request, response));
     await new Promise((resolve, reject) => {
       server.once('error', reject);
-      server.listen(0, '127.0.0.1', resolve);
+      server.listen(this.port, '127.0.0.1', resolve);
     });
     const address = server.address();
     if (!address || typeof address === 'string') throw new Error('Failed to bind monitor server.');
@@ -406,6 +407,7 @@ export class MonitorServer {
       ['office.js', 'office.js'],
       ['ui-state.js', 'ui-state.js'],
       ['robot-sprites.png', 'robot-sprites.png'],
+      ['office-background.png', 'office-background.png'],
     ]);
     const fileName = files.get(relative);
     if (!fileName) {

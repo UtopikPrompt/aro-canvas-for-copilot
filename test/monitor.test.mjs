@@ -371,6 +371,7 @@ test('timeline strip is removed and office uses supplied agent events', async ()
     officeSource,
     /record\.status === 'completed'\)[\s\S]*?context\.arc/,
   );
+  assert.match(officeSource, /office-background\.png/);
   assert.match(app, /office\.update\(visibleAgents, snapshot\.flow\)/);
 });
 
@@ -384,6 +385,7 @@ test('workflow office maps statuses to sprite frames and crops transparent margi
   assert.equal(robotFrameFor('running', false, 600), 3);
   assert.equal(robotFrameFor('running', false, 1199), 3);
   assert.equal(robotFrameFor('running', false, 1200), 2);
+  assert.equal(robotFrameFor('running', false, 1200, false, 'coordinator'), 0);
   assert.equal(robotFrameFor('completed', false, 999), 7);
   assert.equal(robotFrameFor('failed', false, 999), 4);
   assert.equal(robotFrameFor('cancelled', false, 0), 5);
@@ -628,9 +630,9 @@ test('workflow office anchors roles without covering the chamber table', () => {
     assert.equal(overlapsTable, false, `role label covers the table: ${JSON.stringify(target)}`);
   }
   assert.deepEqual(agentPositionFor('coordinator', 'route', 0), { x: 92, y: 414, slot: 0 });
-  assert.deepEqual(agentPositionFor('coordinator', 'dispatch', 0), { x: 480, y: 268, slot: 0 });
+  assert.deepEqual(agentPositionFor('coordinator', 'dispatch', 0), { x: 480, y: 330, slot: 0 });
   assert.deepEqual(agentPositionFor('specialist', 'route', 1), { x: 530, y: 340, slot: 1 });
-  assert.deepEqual(agentPositionFor('specialist', 'done', 1, 'completed'), { x: 480, y: 294, slot: 1 });
+  assert.deepEqual(agentPositionFor('specialist', 'done', 1, 'completed'), { x: 480, y: 398, slot: 1 });
   assert.deepEqual(agentPositionFor('specialist', 'running', 1, 'failed'), { x: 92, y: 414, slot: 1 });
   assert.ok(agentPositionFor('judge', 'review', 0).y < 150);
   assert.deepEqual(agentPositionFor('specialist', 'running', 1), {
@@ -1137,6 +1139,11 @@ test('ephemeral server validates status input and serves the UI', async () => {
       Number(sprite.headers.get('content-length')),
       (await readFile(new URL('../com.github.copilot/extensions/aro-agent-monitor/assets/robot-sprites.png', import.meta.url))).length,
     );
+    const background = await fetch(new URL('/office-background.png', url));
+    assert.equal(background.status, 200);
+    assert.equal(background.headers.get('content-type'), 'image/png');
+    const backgroundBytes = new Uint8Array(await background.arrayBuffer());
+    assert.deepEqual([...backgroundBytes.subarray(0, 8)], [137, 80, 78, 71, 13, 10, 26, 10]);
 
     const invalid = await fetch(new URL('/api/status', url), {
       method: 'POST',

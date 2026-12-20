@@ -107,7 +107,8 @@ const ROBOT_ROLE_ROWS = Object.freeze({
   specialist: 2,
 });
 
-export function robotFrameFor(status, moving = false, now = 0, reducedMotion = false) {
+export function robotFrameFor(status, moving = false, now = 0, reducedMotion = false, role = '') {
+  if (role === 'coordinator' && status === 'running') return 0;
   if (reducedMotion) {
     if (moving || status === 'cancelled') return 5;
     if (status === 'running') return 2;
@@ -266,12 +267,12 @@ export function agentPositionFor(role, stage, slot = 0, status = '') {
   if (role === 'coordinator') {
     const offset = Math.floor(Math.max(0, slot) / 8) % 2;
     if (stage === 'route') return Object.freeze({ x: 92, y: 414, slot });
-    return Object.freeze({ x: 480 + offset * 18, y: 268 - offset * 8, slot });
+    return Object.freeze({ x: 480 + offset * 18, y: 330 - offset * 8, slot });
   }
   if (role === 'judge') {
     const lane = Math.max(0, slot) % 2;
     if (stage === 'done' || status === 'completed') {
-      return Object.freeze({ x: 480 + (lane ? 28 : -28), y: 286, slot });
+      return Object.freeze({ x: 480 + (lane ? 34 : -34), y: 330, slot });
     }
     return Object.freeze({
       x: lane === 0 ? 346 : 614,
@@ -285,7 +286,7 @@ export function agentPositionFor(role, stage, slot = 0, status = '') {
   }
   if (stage === 'done' || status === 'completed') {
     const lane = Math.max(0, slot) % 3;
-    return Object.freeze({ x: 452 + lane * 28, y: 286 + (lane % 2) * 8, slot });
+    return Object.freeze({ x: 446 + lane * 34, y: 390 + (lane % 2) * 8, slot });
   }
   return deskPosition(slot);
 }
@@ -368,6 +369,7 @@ export class WorkflowOffice {
     this.frame = 0;
     this.hitAreas = [];
     this.robotSprite = null;
+    this.backgroundImage = null;
     this.flow = undefined;
     this.canvas.addEventListener('click', (event) => this.#handleClick(event));
     this.motionQuery.addEventListener?.('change', (event) => {
@@ -380,6 +382,7 @@ export class WorkflowOffice {
     this.resizeObserver.observe(canvas);
     this.resize();
     this.#loadRobotSprite();
+    this.#loadBackground();
     this.#loop();
   }
 
@@ -483,6 +486,10 @@ export class WorkflowOffice {
 
   #drawScene(now) {
     const context = this.context;
+    if (this.backgroundImage) {
+      context.drawImage(this.backgroundImage, 0, 0, 960, 576);
+      return;
+    }
     const gradient = context.createLinearGradient(0, 0, 960, 576);
     gradient.addColorStop(0, '#07111a');
     gradient.addColorStop(0.52, '#0e1c27');
@@ -809,14 +816,20 @@ export class WorkflowOffice {
 
   #drawRobotSprite(record, x, y, now, moving, bob, presentation, perspectiveScale) {
     if (!this.robotSprite) return false;
-    const frame = robotFrameFor(record.status, moving, now, this.reducedMotion);
+    const frame = robotFrameFor(
+      record.status,
+      moving,
+      now,
+      this.reducedMotion,
+      record.agent.role,
+    );
     const row = robotRoleRowFor(record.agent.role);
-    const bound = this.robotSprite.bounds[row * ROBOT_FRAME_COUNT + frame];
-    if (!bound) return false;
     const context = this.context;
-    const scale = Math.min(70 / bound.width, 92 / bound.height) * perspectiveScale;
-    const width = bound.width * scale;
-    const height = bound.height * scale;
+    const cellWidth = Math.floor(this.robotSprite.width / ROBOT_FRAME_COUNT);
+    const cellHeight = Math.floor(this.robotSprite.height / ROBOT_ROW_COUNT);
+    const scale = Math.min(70 / cellWidth, 92 / cellHeight) * perspectiveScale;
+    const width = cellWidth * scale;
+    const height = cellHeight * scale;
     const cellLeft = Math.floor(frame * this.robotSprite.width / ROBOT_FRAME_COUNT);
     const cellTop = Math.floor(row * this.robotSprite.height / ROBOT_ROW_COUNT);
     context.save();
@@ -825,10 +838,10 @@ export class WorkflowOffice {
     context.shadowBlur = record.agent.agentId === this.selectedId ? 18 : 8;
     context.drawImage(
       this.robotSprite.image,
-      cellLeft + bound.x,
-      cellTop + bound.y,
-      bound.width,
-      bound.height,
+      cellLeft,
+      cellTop,
+      cellWidth,
+      cellHeight,
       x - width / 2,
       y + 14 * perspectiveScale - height + bob * perspectiveScale,
       width,
@@ -836,6 +849,19 @@ export class WorkflowOffice {
     );
     context.restore();
     return true;
+  }
+
+  #loadBackground() {
+    if (typeof Image === 'undefined') return;
+    const image = new Image();
+    image.onload = () => {
+      this.backgroundImage = image;
+      this.draw(performance.now());
+    };
+    image.onerror = () => {
+      this.backgroundImage = null;
+    };
+    image.src = '/office-background.png';
   }
 
   #loadRobotSprite() {
