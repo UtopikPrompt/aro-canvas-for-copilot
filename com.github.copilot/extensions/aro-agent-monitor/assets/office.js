@@ -9,20 +9,56 @@ export const STATUS_PRESENTATION = Object.freeze({
 });
 
 export const OFFICE_DESK_GEOMETRY = Object.freeze([
-  Object.freeze([280, 190]),
-  Object.freeze([350, 150]),
-  Object.freeze([430, 128]),
-  Object.freeze([530, 128]),
-  Object.freeze([610, 150]),
-  Object.freeze([680, 190]),
-  Object.freeze([700, 270]),
-  Object.freeze([620, 334]),
-  Object.freeze([530, 370]),
-  Object.freeze([430, 370]),
-  Object.freeze([340, 334]),
-  Object.freeze([260, 270]),
+  Object.freeze([280, 170]),
+  Object.freeze([680, 170]),
+  Object.freeze([210, 300]),
+  Object.freeze([750, 300]),
+  Object.freeze([260, 430]),
+  Object.freeze([650, 430]),
+  Object.freeze([380, 450]),
+  Object.freeze([580, 450]),
 ]);
 const DESKS = OFFICE_DESK_GEOMETRY;
+
+export const IDLE_CORNER_POSITIONS = Object.freeze([
+  Object.freeze({ x: 116, y: 150, slot: 0 }),
+  Object.freeze({ x: 844, y: 150, slot: 1 }),
+  Object.freeze({ x: 844, y: 414, slot: 2 }),
+  Object.freeze({ x: 116, y: 414, slot: 3 }),
+]);
+
+export const OFFICE_DEPTH_BANDS = Object.freeze([
+  Object.freeze({ name: 'rear', minY: 0, maxY: 220 }),
+  Object.freeze({ name: 'middle', minY: 221, maxY: 420 }),
+  Object.freeze({ name: 'front', minY: 421, maxY: 576 }),
+]);
+
+export const OFFICE_OBJECT_BOUNDS = Object.freeze([
+  Object.freeze({
+    id: 'server-rack',
+    kind: 'rack',
+    bounds: Object.freeze({ left: 402, top: 88, right: 470, bottom: 125 }),
+    rearBand: 'rear',
+  }),
+  Object.freeze({
+    id: 'review-console',
+    kind: 'console',
+    bounds: Object.freeze({ left: 320, top: 222, right: 369, bottom: 250 }),
+    rearBand: 'middle',
+  }),
+  Object.freeze({
+    id: 'left-pillar',
+    kind: 'pillar',
+    bounds: Object.freeze({ left: 106, top: 143, right: 134, bottom: 422 }),
+    rearBand: 'middle',
+  }),
+  Object.freeze({
+    id: 'right-pillar',
+    kind: 'pillar',
+    bounds: Object.freeze({ left: 826, top: 143, right: 854, bottom: 422 }),
+    rearBand: 'middle',
+  }),
+]);
 
 const FLOW_STAGES = Object.freeze([
   Object.freeze({ stage: 'route', label: 'ROUTE', color: '#9cb6ff' }),
@@ -152,6 +188,70 @@ export function depthSortedAgents(records) {
     .map(({ record }) => record);
 }
 
+export function depthBandForY(y) {
+  const numericY = Number(y);
+  const safeY = Number.isFinite(numericY) ? numericY : 280;
+  return OFFICE_DEPTH_BANDS.find(({ minY, maxY }) => safeY >= minY && safeY <= maxY)?.name
+    ?? 'front';
+}
+
+export function occlusionObjectBounds(objectOrId) {
+  if (typeof objectOrId === 'string') {
+    return OFFICE_OBJECT_BOUNDS.find(({ id }) => id === objectOrId)?.bounds ?? null;
+  }
+  return objectOrId?.bounds ?? null;
+}
+
+export function occlusionRelationForSprite(spriteBounds, object, y, index = 0) {
+  const bounds = occlusionObjectBounds(object);
+  if (!bounds || !spriteBounds) return 'none';
+  const overlap = spriteBounds.left < bounds.right
+    && spriteBounds.right > bounds.left
+    && spriteBounds.top < bounds.bottom
+    && spriteBounds.bottom > bounds.top;
+  if (!overlap) return 'none';
+  const numericY = Number(y);
+  const safeY = Number.isFinite(numericY) ? numericY : 280;
+  const band = depthBandForY(safeY);
+  const rear = OFFICE_DEPTH_BANDS.find(({ name }) => name === band)?.name;
+  if (rear === 'rear' || rear === 'middle') {
+    return 'rear';
+  }
+  return 'front';
+}
+
+export function characterSpriteOcclusionFor(
+  spriteBounds,
+  object,
+  y,
+  {
+    foregroundAvailable = true,
+    maskAvailable = true,
+    index = 0,
+    spriteImageData,
+    spriteSource,
+    spriteDestination,
+    maskImageData,
+  } = {},
+) {
+  if (!foregroundAvailable || !maskAvailable) return false;
+  if (occlusionRelationForSprite(spriteBounds, object, y, index) !== 'rear') return false;
+  if (!spriteImageData || !spriteSource || !spriteDestination || !maskImageData) return true;
+  const bounds = occlusionObjectBounds(object);
+  return sampleOccludedSpritePixels(
+    spriteImageData,
+    spriteSource,
+    spriteDestination,
+    maskImageData,
+    {
+      left: Math.max(spriteBounds.left, bounds.left),
+      top: Math.max(spriteBounds.top, bounds.top),
+      right: Math.min(spriteBounds.right, bounds.right),
+      bottom: Math.min(spriteBounds.bottom, bounds.bottom),
+    },
+  ).length > 0;
+}
+
 export function labelScaleForAgent(role, y) {
   return Math.min(1.05, Math.max(0.92, perspectiveScaleForY(y, role)));
 }
@@ -216,6 +316,47 @@ export function visibleSpriteBounds(
   return bounds;
 }
 
+export function sampleOccludedSpritePixels(
+  spriteImageData,
+  spriteSource,
+  spriteDestination,
+  maskImageData,
+  overlapBounds,
+  threshold = 16,
+) {
+  if (!spriteImageData || !spriteSource || !spriteDestination || !maskImageData || !overlapBounds) {
+    return [];
+  }
+  const left = Math.max(0, Math.ceil(overlapBounds.left));
+  const top = Math.max(0, Math.ceil(overlapBounds.top));
+  const right = Math.min(maskImageData.width, Math.floor(overlapBounds.right));
+  const bottom = Math.min(maskImageData.height, Math.floor(overlapBounds.bottom));
+  if (right <= left || bottom <= top) return [];
+
+  const pixels = [];
+  for (let y = top; y < bottom; y += 1) {
+    for (let x = left; x < right; x += 1) {
+      const sourceX = spriteSource.left
+        + Math.max(0, Math.min(
+          spriteSource.width - 1,
+          Math.floor((x - spriteDestination.left) / spriteDestination.width * spriteSource.width),
+        ));
+      const sourceY = spriteSource.top
+        + Math.max(0, Math.min(
+          spriteSource.height - 1,
+          Math.floor((y - spriteDestination.top) / spriteDestination.height * spriteSource.height),
+        ));
+      const spriteOffset = (sourceY * spriteImageData.width + sourceX) * 4;
+      if (spriteImageData.data[spriteOffset + 3] < threshold) continue;
+
+      const maskOffset = (y * maskImageData.width + x) * 4;
+      if (maskImageData.data[maskOffset + 3] < threshold) continue;
+      pixels.push(Object.freeze({ x, y }));
+    }
+  }
+  return pixels;
+}
+
 export function statusPresentation(status) {
   return STATUS_PRESENTATION[STATUSES.has(status) ? status : 'idle'];
 }
@@ -264,6 +405,15 @@ export function agentPositionFor(role, stage, slot = 0, status = '') {
   if (status === 'failed' || status === 'cancelled') {
     return Object.freeze({ x: 92, y: 414, slot });
   }
+  if (status === 'idle') {
+    if (role === 'coordinator') {
+      return Object.freeze({ x: 480, y: 330, slot });
+    }
+    const corner = IDLE_CORNER_POSITIONS[
+      Math.max(0, slot) % IDLE_CORNER_POSITIONS.length
+    ];
+    return Object.freeze({ x: corner.x, y: corner.y, slot });
+  }
   if (role === 'coordinator') {
     const offset = Math.floor(Math.max(0, slot) / 8) % 2;
     if (stage === 'route') return Object.freeze({ x: 92, y: 414, slot });
@@ -300,6 +450,28 @@ export function judgeReviewTargetFor(specialists) {
     x: specialist.x - 34,
     y: specialist.y - 22,
   });
+}
+
+export function agentRoutePointFor(start, target) {
+  const startX = Number(start?.x);
+  const startY = Number(start?.y);
+  const targetX = Number(target?.x);
+  const targetY = Number(target?.y);
+  const safeStartX = Number.isFinite(startX) ? startX : 480;
+  const safeStartY = Number.isFinite(startY) ? startY : 330;
+  const safeTargetX = Number.isFinite(targetX) ? targetX : 480;
+  const safeTargetY = Number.isFinite(targetY) ? targetY : 330;
+  const crossesStand =
+    safeStartY >= 220
+    && safeStartY < 360
+    && safeTargetY >= 220
+    && safeTargetY < 360
+    && safeStartX < 430
+    && safeTargetX > 530;
+  if (crossesStand) {
+    return Object.freeze({ x: 480, y: 380, direct: false });
+  }
+  return Object.freeze({ x: safeTargetX, y: safeTargetY, direct: true });
 }
 
 function polygon(context, points, fill, stroke) {
@@ -357,6 +529,63 @@ function truncate(value, max = 20) {
   return string.length > max ? `${string.slice(0, max - 1)}…` : string;
 }
 
+export function selectedAgentBubbleLines(agent) {
+  if (!agent) return [];
+  const status = String(agent.status || 'idle').toUpperCase();
+  const stage = String(agent.stage || 'dispatch').toUpperCase();
+  const activity = String(agent.task || agent.detail || presentationActionForStatus(agent.status) || 'Waiting');
+  const detail = String(agent.detail || agent.model || '');
+  return [
+    `${String(agent.name || agent.agentId || 'Agent')} · ${status} · ${stage}`,
+    activity,
+    detail,
+  ].filter((line, index) => index === 0 || Boolean(line)).slice(0, 3);
+}
+
+function presentationActionForStatus(status) {
+  return STATUS_PRESENTATION[status]?.action || 'Waiting';
+}
+
+export function agentChatText(agent) {
+  if (!agent) return '';
+  const task = String(agent.task || '').trim();
+  const detail = String(agent.detail || '').trim();
+  if (task && detail && task !== detail) return `${task} — ${detail}`;
+  return detail || task || presentationActionForStatus(agent.status) || 'Waiting';
+}
+
+export function wrapChatLines(value, maxChars = 48, maxLines = 3) {
+  const words = String(value || '').trim().split(/\s+/).filter(Boolean);
+  if (!words.length) return [];
+  const lines = [];
+  let line = '';
+  for (const word of words) {
+    const candidate = line ? `${line} ${word}` : word;
+    if (candidate.length <= maxChars) {
+      line = candidate;
+      continue;
+    }
+    if (line) lines.push(line);
+    line = word.length > maxChars ? `${word.slice(0, maxChars - 1)}…` : word;
+    if (lines.length === maxLines - 1) break;
+  }
+  if (line && lines.length < maxLines) lines.push(line);
+  if (lines.length === maxLines) {
+    lines[maxLines - 1] = `${lines[maxLines - 1].slice(0, maxChars - 1)}…`;
+  }
+  return lines;
+}
+
+export function agentChatOpacity(now, chatAt, durationMs = 5000, reducedMotion = false) {
+  if (!Number.isFinite(chatAt)) return 0;
+  const elapsed = Math.max(0, Number(now) - chatAt);
+  if (elapsed >= durationMs) return 0;
+  if (reducedMotion) return elapsed < durationMs ? 1 : 0;
+  if (elapsed < 250) return elapsed / 250;
+  if (elapsed > durationMs - 700) return (durationMs - elapsed) / 700;
+  return 1;
+}
+
 export class WorkflowOffice {
   constructor(canvas, { onSelect } = {}) {
     this.canvas = canvas;
@@ -370,6 +599,9 @@ export class WorkflowOffice {
     this.hitAreas = [];
     this.robotSprite = null;
     this.backgroundImage = null;
+    this.foregroundImage = null;
+    this.occlusionMaskImage = null;
+    this.occlusionMaskImageData = null;
     this.flow = undefined;
     this.canvas.addEventListener('click', (event) => this.#handleClick(event));
     this.motionQuery.addEventListener?.('change', (event) => {
@@ -383,6 +615,8 @@ export class WorkflowOffice {
     this.resize();
     this.#loadRobotSprite();
     this.#loadBackground();
+    this.#loadForeground();
+    this.#loadOcclusionMask();
     this.#loop();
   }
 
@@ -403,8 +637,33 @@ export class WorkflowOffice {
       );
       const previous = this.agents.get(agent.agentId);
       if (previous) {
+          const previousStage = previous.agent.stage;
+          const previousSignature = [
+            previous.agent.status,
+            previous.agent.stage,
+            previous.agent.task,
+            previous.agent.detail,
+            previous.agent.model,
+          ].join('|');
+          const nextSignature = [
+            agent.status,
+            agent.stage,
+            agent.task,
+            agent.detail,
+            agent.model,
+          ].join('|');
         previous.agent = agent;
         previous.target = target;
+          if (previousSignature !== nextSignature) {
+            previous.chatAt = performance.now();
+            previous.chatText = agentChatText(agent);
+          }
+          previous.routeVia = agentRoutePointFor(previous, target).direct
+            ? null
+            : agentRoutePointFor(previous, target);
+          if (previousStage !== agent.stage) {
+            previous.stageChangedAt = performance.now();
+          }
         if (previous.status !== agent.status && this.reducedMotion) {
           previous.x = target.x;
           previous.y = target.y;
@@ -415,9 +674,13 @@ export class WorkflowOffice {
           agent,
           status: agent.status,
           target,
-          x: this.reducedMotion ? target.x : 92,
-          y: this.reducedMotion ? target.y : 414,
+          x: target.x,
+          y: target.y,
           accent: `hsl(${hashAgentId(agent.agentId) % 360} 72% 62%)`,
+          stageChangedAt: 0,
+          chatAt: 0,
+          chatText: '',
+          routeVia: null,
         });
       }
     }
@@ -481,6 +744,7 @@ export class WorkflowOffice {
     for (const record of this.agents.values()) {
       record.x = record.status === 'cancelled' ? 92 : record.target.x;
       record.y = record.status === 'cancelled' ? 414 : record.target.y;
+      record.routeVia = null;
     }
   }
 
@@ -488,6 +752,7 @@ export class WorkflowOffice {
     const context = this.context;
     if (this.backgroundImage) {
       context.drawImage(this.backgroundImage, 0, 0, 960, 576);
+      this.#drawStandPulse(now);
       return;
     }
     const gradient = context.createLinearGradient(0, 0, 960, 576);
@@ -509,6 +774,27 @@ export class WorkflowOffice {
     }
 
     this.#drawGlassRoom(now);
+  }
+
+  #drawStandPulse(now) {
+    if (this.reducedMotion) return;
+    const context = this.context;
+    const pulse = (Math.sin(Math.max(0, now) / 900) + 1) / 2;
+    context.save();
+    context.strokeStyle = `rgba(97, 255, 232, ${0.32 + pulse * 0.28})`;
+    context.lineWidth = 1.5;
+    context.beginPath();
+    context.ellipse(480, 300, 44 + pulse * 5, 18 + pulse * 2, 0, 0, Math.PI * 2);
+    context.stroke();
+
+    for (let index = 0; index < 5; index += 1) {
+      const angle = now / 1800 + index * Math.PI * 0.4;
+      const radius = 48 + (index % 2) * 8;
+      const x = 480 + Math.cos(angle) * radius;
+      const y = 300 + Math.sin(angle) * radius * 0.36;
+      rect(context, x - 1.5, y - 1.5, 3, 3, '#91fff1', 1);
+    }
+    context.restore();
   }
 
   #drawRouting(now) {
@@ -720,14 +1006,23 @@ export class WorkflowOffice {
 
   #advanceAndDraw(record, now) {
     const terminalExit = record.status === 'cancelled' || record.status === 'failed';
-    const targetX = terminalExit ? 92 : record.target.x;
-    const targetY = terminalExit ? 414 : record.target.y;
+    let targetX = terminalExit ? 92 : record.target.x;
+    let targetY = terminalExit ? 414 : record.target.y;
+    if (!terminalExit && record.routeVia) {
+      targetX = record.routeVia.x;
+      targetY = record.routeVia.y;
+    }
     if (!this.reducedMotion) {
       const distance = Math.hypot(targetX - record.x, targetY - record.y);
       if (distance > 0.5) {
         const step = Math.min(distance, 2.5);
         record.x += ((targetX - record.x) / distance) * step;
         record.y += ((targetY - record.y) / distance) * step;
+      }
+    }
+    if (!this.reducedMotion && record.routeVia) {
+      if (Math.hypot(record.routeVia.x - record.x, record.routeVia.y - record.y) <= 3) {
+        record.routeVia = null;
       }
     }
     const moving = Math.hypot(targetX - record.x, targetY - record.y) > 7;
@@ -756,6 +1051,37 @@ export class WorkflowOffice {
     );
     context.fill();
     context.restore();
+    if (selected) {
+      context.save();
+      context.strokeStyle = `${presentation.color}cc`;
+      context.lineWidth = 1.5;
+      context.setLineDash([4, 5]);
+      context.beginPath();
+      context.ellipse(x, y + 9 * renderScale, 31 * renderScale, 10 * renderScale, 0, 0, Math.PI * 2);
+      context.stroke();
+      context.restore();
+    }
+    if (!this.reducedMotion && record.stageChangedAt) {
+      const elapsed = now - record.stageChangedAt;
+      if (elapsed >= 0 && elapsed < 900) {
+        const progress = elapsed / 900;
+        context.save();
+        context.strokeStyle = `rgba(97, 255, 232, ${1 - progress})`;
+        context.lineWidth = 2;
+        context.beginPath();
+        context.ellipse(
+          x,
+          y + 10 * renderScale,
+          28 * renderScale + progress * 18,
+          9 * renderScale + progress * 6,
+          0,
+          0,
+          Math.PI * 2,
+        );
+        context.stroke();
+        context.restore();
+      }
+    }
     context.save();
     context.shadowColor = presentation.color;
     context.shadowBlur = selected ? 18 : 8;
@@ -776,14 +1102,17 @@ export class WorkflowOffice {
       this.reducedMotion || calmStatus
         ? 0
         : Math.round(Math.sin(now / 220 + hashAgentId(record.agent.agentId)) * 2);
-    if (!this.#drawRobotSprite(record, x, y, now, moving, bob, presentation, renderScale)) {
-      this.#drawProceduralRobot(x, y, bob, presentation, renderScale);
-    }
+    const drawnSprite = this.#drawRobotSprite(record, x, y, now, moving, bob, presentation, renderScale);
+    const spriteBounds = typeof drawnSprite === 'object'
+      ? drawnSprite
+      : this.#drawProceduralRobot(x, y, bob, presentation, renderScale);
+    this.#drawCharacterSpriteOcclusion(spriteBounds, y, record.agent.agentId);
     context.save();
     context.translate(x, y);
     context.scale(renderScale, renderScale);
     this.#drawStateGlyph(record, 0, 0, now, moving);
     context.restore();
+    this.#drawAgentChatBubble(record, x, y, presentation, renderScale, now);
     rect(context, x - 57 * labelScale, y + 20 * labelScale, 114 * labelScale, 30 * labelScale, '#07121adf', 5);
     rect(context, x - 57 * labelScale, y + 20 * labelScale, 4 * labelScale, 30 * labelScale, presentation.color);
     text(context, truncate(record.agent.name || record.agent.agentId, 17), x + 3 * labelScale, y + 31 * labelScale, {
@@ -791,11 +1120,150 @@ export class WorkflowOffice {
       bold: true,
       color: '#effcff',
     });
-    text(context, truncate(record.agent.task || presentation.action, 21), x + 3 * labelScale, y + 43 * labelScale, {
+    text(context, truncate(record.agent.task || presentation.action, 40), x + 3 * labelScale, y + 43 * labelScale, {
       size: Math.round(7 * labelScale),
       color: presentation.color,
     });
     this.hitAreas.push({ id: record.agent.agentId, ...agentHitAreaFor(x, y, record.agent.role) });
+  }
+
+  #drawAgentChatBubble(record, x, y, presentation, renderScale, now) {
+    const opacity = agentChatOpacity(
+      now,
+      record.chatAt,
+      5000,
+      this.reducedMotion,
+    );
+    if (!opacity || !record.chatText) return;
+    const context = this.context;
+    const textValue = truncate(record.chatText, 220);
+    const lines = wrapChatLines(textValue, 48, 3);
+    const width = Math.max(210 * renderScale, Math.min(360 * renderScale,
+      (Math.max(...lines.map((line) => line.length), 1) * 7.2) * renderScale));
+    const height = (24 + lines.length * 13) * renderScale;
+    const bubbleX = Math.max(width / 2 + 8, Math.min(960 - width / 2 - 8, x));
+    const bubbleBottom = y - 72 * renderScale;
+    const bubbleY = bubbleBottom - height;
+
+    context.save();
+    context.globalAlpha = opacity;
+    context.fillStyle = '#07131be8';
+    context.strokeStyle = `${presentation.color}cc`;
+    context.lineWidth = 1.25;
+    context.beginPath();
+    context.roundRect(bubbleX - width / 2, bubbleY, width, height, 8 * renderScale);
+    context.fill();
+    context.stroke();
+    context.beginPath();
+    context.moveTo(bubbleX - 6 * renderScale, bubbleBottom);
+    context.lineTo(bubbleX, bubbleBottom + 8 * renderScale);
+    context.lineTo(bubbleX + 6 * renderScale, bubbleBottom);
+    context.closePath();
+    context.fill();
+    context.stroke();
+    lines.forEach((line, index) => {
+      text(context, line, bubbleX, bubbleY + 16 * renderScale + index * 13 * renderScale, {
+        size: Math.round(8 * renderScale),
+        bold: index === 0,
+        align: 'center',
+        color: index === 0 ? '#f0fbff' : presentation.color,
+      });
+    });
+    context.restore();
+  }
+
+  #drawSelectionBubble(agent, x, y, presentation, renderScale) {
+    const context = this.context;
+    const lines = selectedAgentBubbleLines(agent);
+    const width = 230 * renderScale;
+    const height = 74 * renderScale;
+    const bubbleX = Math.max(width / 2 + 8, Math.min(960 - width / 2 - 8, x));
+    const bubbleBottom = Math.max(8 + height, y - 82 * renderScale);
+    const bubbleY = bubbleBottom - height;
+    const tailY = bubbleBottom;
+
+    context.save();
+    context.fillStyle = '#07131be8';
+    context.strokeStyle = `${presentation.color}cc`;
+    context.lineWidth = 1.25;
+    context.beginPath();
+    context.roundRect(bubbleX - width / 2, bubbleY, width, height, 8 * renderScale);
+    context.fill();
+    context.stroke();
+    context.beginPath();
+    context.moveTo(bubbleX - 7 * renderScale, tailY);
+    context.lineTo(bubbleX, tailY + 9 * renderScale);
+    context.lineTo(bubbleX + 7 * renderScale, tailY);
+    context.closePath();
+    context.fill();
+    context.stroke();
+
+    const titleSize = Math.round(9 * renderScale);
+    const detailSize = Math.round(7 * renderScale);
+    text(context, truncate(lines[0], 34), bubbleX, bubbleY + 18 * renderScale, {
+      size: titleSize,
+      bold: true,
+      align: 'center',
+      color: '#f0fbff',
+    });
+    text(context, truncate(lines[1], 34), bubbleX, bubbleY + 38 * renderScale, {
+      size: detailSize,
+      align: 'center',
+      color: presentation.color,
+    });
+    text(context, truncate(lines[2], 34), bubbleX, bubbleY + 57 * renderScale, {
+      size: detailSize,
+      align: 'center',
+      color: '#aebdca',
+    });
+    context.restore();
+  }
+
+  #drawCharacterSpriteOcclusion(spriteBounds, y, agentId) {
+    if (
+      !spriteBounds
+      || !this.foregroundImage
+      || !this.occlusionMaskImage
+      || !this.occlusionMaskImageData
+      || !spriteBounds.imageData
+      || !spriteBounds.source
+      || !spriteBounds.destination
+    ) return;
+    const context = this.context;
+    const index = hashAgentId(agentId);
+    for (const object of OFFICE_OBJECT_BOUNDS) {
+      if (!characterSpriteOcclusionFor(spriteBounds, object, y, {
+        foregroundAvailable: true,
+        maskAvailable: true,
+        index,
+        spriteImageData: spriteBounds.imageData,
+        spriteSource: spriteBounds.source,
+        spriteDestination: spriteBounds.destination,
+        maskImageData: this.occlusionMaskImageData,
+      })) continue;
+      const bounds = object.bounds;
+      const left = Math.max(spriteBounds.left, bounds.left);
+      const top = Math.max(spriteBounds.top, bounds.top);
+      const right = Math.min(spriteBounds.right, bounds.right);
+      const bottom = Math.min(spriteBounds.bottom, bounds.bottom);
+      if (right <= left || bottom <= top) continue;
+      const occludedPixels = sampleOccludedSpritePixels(
+        spriteBounds.imageData,
+        spriteBounds.source,
+        spriteBounds.destination,
+        this.occlusionMaskImageData,
+        { left, top, right, bottom },
+      );
+      if (occludedPixels.length === 0) continue;
+      context.save();
+      context.beginPath();
+      for (const pixel of occludedPixels) {
+        context.rect(pixel.x, pixel.y, 1, 1);
+      }
+      context.clip();
+      context.drawImage(this.foregroundImage, 0, 0, 960, 576);
+      context.restore();
+    }
   }
 
   #drawProceduralRobot(x, y, bob, presentation, scale) {
@@ -812,6 +1280,12 @@ export class WorkflowOffice {
     line(context, [[-10, -13], [-22, 1], [-31, -5]], '#83bdc5', 5);
     line(context, [[10, -13], [22, 1], [31, -6]], '#83bdc5', 5);
     context.restore();
+    return {
+      left: x - 31 * scale,
+      top: y - 47 * scale + bob * scale,
+      right: x + 31 * scale,
+      bottom: y + 14 * scale,
+    };
   }
 
   #drawRobotSprite(record, x, y, now, moving, bob, presentation, perspectiveScale) {
@@ -848,20 +1322,96 @@ export class WorkflowOffice {
       height,
     );
     context.restore();
-    return true;
+    return {
+      left: x - width / 2,
+      top: y + 14 * perspectiveScale - height + bob * perspectiveScale,
+      right: x + width / 2,
+      bottom: y + 14 * perspectiveScale + bob * perspectiveScale,
+      imageData: this.robotSprite.imageData,
+      source: {
+        left: cellLeft,
+        top: cellTop,
+        width: cellWidth,
+        height: cellHeight,
+      },
+      destination: {
+        left: x - width / 2,
+        top: y + 14 * perspectiveScale - height + bob * perspectiveScale,
+        width,
+        height,
+      },
+    };
   }
 
   #loadBackground() {
     if (typeof Image === 'undefined') return;
     const image = new Image();
     image.onload = () => {
-      this.backgroundImage = image;
+      if (image.naturalWidth === 960 && image.naturalHeight === 576) {
+        this.backgroundImage = image;
+      } else {
+        this.backgroundImage = null;
+      }
       this.draw(performance.now());
     };
     image.onerror = () => {
       this.backgroundImage = null;
     };
     image.src = '/office-background.png';
+  }
+
+  #loadForeground() {
+    if (typeof Image === 'undefined') return;
+    const image = new Image();
+    image.onload = () => {
+      if (image.naturalWidth === 960 && image.naturalHeight === 576) {
+        this.foregroundImage = image;
+      } else {
+        this.foregroundImage = null;
+      }
+      this.draw(performance.now());
+    };
+    image.onerror = () => {
+      this.foregroundImage = null;
+    };
+    image.src = '/office-foreground.png';
+  }
+
+  #loadOcclusionMask() {
+    if (typeof Image === 'undefined') return;
+    const image = new Image();
+    image.onload = () => {
+      if (image.naturalWidth === 960 && image.naturalHeight === 576) {
+        this.occlusionMaskImage = image;
+        try {
+          const maskCanvas =
+            typeof OffscreenCanvas === 'function'
+              ? new OffscreenCanvas(960, 576)
+              : globalThis.document?.createElement('canvas');
+          if (maskCanvas) {
+            maskCanvas.width = 960;
+            maskCanvas.height = 576;
+            const maskContext = maskCanvas.getContext('2d');
+            if (maskContext) {
+              maskContext.drawImage(image, 0, 0, 960, 576);
+              this.occlusionMaskImageData =
+                maskContext.getImageData(0, 0, 960, 576);
+            }
+          }
+        } catch {
+          this.occlusionMaskImage = null;
+          this.occlusionMaskImageData = null;
+        }
+      } else {
+        this.occlusionMaskImage = null;
+        this.occlusionMaskImageData = null;
+      }
+      this.draw(performance.now());
+    };
+    image.onerror = () => {
+      this.occlusionMaskImage = null;
+    };
+    image.src = '/office-occlusion-mask.png';
   }
 
   #loadRobotSprite() {
@@ -882,13 +1432,14 @@ export class WorkflowOffice {
         const analysisContext = analysisCanvas.getContext('2d');
         if (!analysisContext) return;
         analysisContext.drawImage(image, 0, 0);
+        const imageData = analysisContext.getImageData(0, 0, analysisCanvas.width, analysisCanvas.height);
         const bounds = visibleSpriteBounds(
-          analysisContext.getImageData(0, 0, analysisCanvas.width, analysisCanvas.height),
+          imageData,
           ROBOT_FRAME_COUNT,
           ROBOT_ROW_COUNT,
         );
         if (bounds.every((bound) => bound === null)) return;
-        this.robotSprite = { image, bounds, width, height };
+        this.robotSprite = { image, imageData, bounds, width, height };
         this.draw(performance.now());
       } catch {
         this.robotSprite = null;

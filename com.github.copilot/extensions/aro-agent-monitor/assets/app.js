@@ -22,7 +22,7 @@ let selectedAgentId = '';
 let localUpdateSequence = 0;
 let appliedUpdateOrder = EMPTY_UPDATE_ORDER;
 let latestSnapshot;
-let showIdle = false;
+let showIdle = true;
 
 function timeLabel(value) {
   if (!value) return '';
@@ -44,7 +44,6 @@ function selectAgent(agentId, { focus = false } = {}) {
   office.select(agentId);
   for (const card of list.querySelectorAll('.agent-card')) {
     const selected = card.dataset.agentId === agentId;
-    card.classList.toggle('is-selected', selected);
     card.querySelector('.agent-focus')?.setAttribute('aria-pressed', String(selected));
   }
   for (const button of officeControls.querySelectorAll('button')) {
@@ -59,7 +58,6 @@ function selectAgent(agentId, { focus = false } = {}) {
       block: 'nearest',
       behavior: focusScrollBehavior(reducedMotion),
     });
-    card.querySelector('.agent-focus')?.focus({ preventScroll: true });
   }
 }
 
@@ -134,8 +132,6 @@ function render(snapshot) {
     card.dataset.status = agent.status;
     card.dataset.role = agent.role || 'specialist';
     card.dataset.agentId = agent.agentId;
-    card.classList.toggle('is-selected', agent.agentId === selectedAgentId);
-
     const title = document.createElement('div');
     title.className = 'agent-title';
     const heading = document.createElement('h3');

@@ -237,11 +237,6 @@ h2 {
   border-radius: 0.65rem;
 }
 
-.agent-card.is-selected {
-  border-color: Highlight;
-  box-shadow: 0 0 0 2px color-mix(in srgb, Highlight 35%, transparent);
-}
-
 .agent-card[data-status="running"] {
   border-left-color: #16843c;
 }
@@ -279,6 +274,12 @@ h2 {
 
 .agent-focus:hover {
   text-decoration: underline;
+}
+
+.agent-focus:focus,
+.agent-focus:focus-visible {
+  outline: none;
+  box-shadow: none;
 }
 
 .status {

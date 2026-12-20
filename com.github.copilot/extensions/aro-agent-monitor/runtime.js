@@ -35,6 +35,9 @@ export function createCanvasRuntime({
 
     opening.promise = (async () => {
       try {
+        if (typeof monitor.seedCoordinator === 'function') {
+          monitor.seedCoordinator();
+        }
         await monitor.attachSession(session);
         if (opening.cancelled) {
           throw openingError('monitor_start_failed', '', opening);

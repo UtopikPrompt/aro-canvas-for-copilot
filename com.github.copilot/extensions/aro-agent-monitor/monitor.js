@@ -10,7 +10,7 @@ const allowedRoles = new Set(['coordinator', 'judge', 'specialist']);
 const allowedStages = new Set(['route', 'dispatch', 'running', 'review', 'done']);
 const stageRanks = new Map([...allowedStages].map((stage, index) => [stage, index]));
 const limitation =
-  'Live session events are authoritative only from the moment the monitor opens. This host exposes no authoritative live-agent registry for older or cross-session agents; reported statuses are labelled separately.';
+  'Aro is shown as the local coordinator. This host exposes no authoritative live-agent registry for older or cross-session agents; live Specialist and Judge events are labelled separately from the moment the monitor opens.';
 
 function cleanString(value, field, maxLength, { required = false } = {}) {
   if (value === undefined && !required) return undefined;
@@ -47,6 +47,27 @@ export function deriveAgentStage(status) {
   if (status === 'completed') return 'done';
   if (status === 'failed' || status === 'cancelled') return 'review';
   return 'dispatch';
+}
+
+export function activityTextFromEvent(event, fallback = 'Working') {
+  const data = event?.data ?? {};
+  const candidates = [
+    data.detail,
+    data.description,
+    data.task,
+    data.message,
+    typeof data.content === 'string' ? data.content : undefined,
+    typeof data.result === 'string' ? data.result : undefined,
+    typeof data.error === 'string' ? data.error : undefined,
+    typeof data.output === 'string' ? data.output : undefined,
+    data.toolName,
+    data.tool,
+    data.name,
+    event?.detail,
+    event?.task,
+  ];
+  const text = candidates.find((value) => typeof value === 'string' && value.trim());
+  return text ? text.trim().slice(0, 500) : fallback;
 }
 
 export function validateStatusInput(input) {
@@ -102,6 +123,21 @@ export class AgentMonitor {
     this.unsubscribeSession = undefined;
   }
 
+  seedCoordinator() {
+    const now = new Date().toISOString();
+    this.#setAgent({
+      agentId: 'aro',
+      name: 'Aro',
+      status: 'idle',
+      role: 'coordinator',
+      stage: 'dispatch',
+      task: 'Coordinate agent workflow',
+      detail: 'Local coordinator',
+      source: 'local-coordinator',
+      startedAt: now,
+    });
+  }
+
   attachSession(session) {
     if (this.unsubscribeSession) return;
     const subscriptions = [];
@@ -131,9 +167,9 @@ export class AgentMonitor {
             name: data.agentDisplayName || data.agentName || 'Agent',
           }),
           stage: 'running',
-          task: undefined,
+          task: activityTextFromEvent(event, 'Working'),
           model: data.model,
-          detail: data.agentDescription,
+          detail: data.agentDescription || activityTextFromEvent(event, 'Agent started'),
           source: 'session-event',
           startedAt: event.timestamp || new Date().toISOString(),
         });
@@ -172,6 +208,72 @@ export class AgentMonitor {
           });
         });
       }
+
+      const updateActivity = (event, kind) => {
+        const data = event?.data ?? {};
+        const runningSpecialist = [...this.agents.values()].find(
+          (agent) => agent.status === 'running'
+            && agent.role === 'specialist'
+            && agent.source === 'session-event',
+        );
+        const agentId =
+          event?.agentId
+          ?? data.agentId
+          ?? data.subagentId
+          ?? runningSpecialist?.agentId
+          ?? 'aro';
+        const existing = this.agents.get(agentId);
+        const name =
+          data.agentDisplayName
+          || data.agentName
+          || existing?.name
+          || (agentId === 'aro' ? 'Aro' : 'Agent');
+        const toolName =
+          data.toolName
+          || data.tool
+          || data.name
+          || (kind === 'assistant' ? 'Assistant' : 'Activity');
+        const activity =
+          kind === 'tool-start'
+            ? `Running ${toolName}`
+            : kind === 'tool-complete'
+              ? `${data.success === false ? 'Failed' : 'Completed'} ${toolName}`
+              : activityTextFromEvent(event, 'Assistant activity');
+        const resultText =
+          data.durationMs !== undefined
+            ? ` · ${data.durationMs} ms`
+            : '';
+        const detailText =
+          kind === 'assistant'
+            ? activityTextFromEvent(event, activity)
+            : `${activityTextFromEvent(event, activity)}${resultText}`;
+
+        this.#setAgent({
+          ...existing,
+          agentId,
+          name,
+          status: existing?.status === 'completed' || existing?.status === 'failed'
+            ? existing.status
+            : 'running',
+          role:
+            existing?.role
+            ?? (agentId === 'aro' ? 'coordinator' : inferAgentRole({ agentId, name })),
+          stage: existing?.stage === 'done' ? 'done' : 'running',
+          task: activity,
+          detail: detailText,
+          model: data.model || existing?.model,
+          source: existing?.source || 'session-event',
+          startedAt: existing?.startedAt || event?.timestamp || new Date().toISOString(),
+          completedAt:
+            existing?.status === 'completed' || existing?.status === 'failed'
+              ? existing.completedAt
+              : undefined,
+        });
+      };
+
+      subscribe('tool.execution_start', (event) => updateActivity(event, 'tool-start'));
+      subscribe('tool.execution_complete', (event) => updateActivity(event, 'tool-complete'));
+      subscribe('assistant.message', (event) => updateActivity(event, 'assistant'));
     } catch (error) {
       unsubscribeSession();
       this.unsubscribeSession = undefined;
@@ -408,6 +510,8 @@ export class MonitorServer {
       ['ui-state.js', 'ui-state.js'],
       ['robot-sprites.png', 'robot-sprites.png'],
       ['office-background.png', 'office-background.png'],
+      ['office-foreground.png', 'office-foreground.png'],
+      ['office-occlusion-mask.png', 'office-occlusion-mask.png'],
     ]);
     const fileName = files.get(relative);
     if (!fileName) {

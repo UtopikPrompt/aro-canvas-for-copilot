@@ -21,7 +21,7 @@ export function focusScrollBehavior(prefersReducedMotion) {
   return prefersReducedMotion ? 'auto' : 'smooth';
 }
 
-export function filterAgentVisibility(agents, showIdle = false) {
+export function filterAgentVisibility(agents, showIdle = true) {
   const allAgents = Array.isArray(agents) ? agents : [];
   const idleCount = allAgents.filter((agent) => agent.status === 'idle').length;
   return {

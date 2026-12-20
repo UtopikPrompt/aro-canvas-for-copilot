@@ -5,6 +5,7 @@ import {
   AgentMonitor,
   MonitorServer,
   ValidationError,
+  activityTextFromEvent,
   deriveAgentStage,
   inferAgentRole,
   validateStatusInput,
@@ -20,17 +21,30 @@ import {
   WorkflowOffice,
   agentHitAreaFor,
   agentPositionFor,
+  agentRoutePointFor,
+  agentChatOpacity,
+  agentChatText,
+  wrapChatLines,
   assignDeskSlots,
   depthSortedAgents,
+  depthBandForY,
   flowTimeline,
   hashAgentId,
   hologramPulse,
   judgeReviewTargetFor,
   labelScaleForAgent,
+  occlusionObjectBounds,
+  occlusionRelationForSprite,
+  characterSpriteOcclusionFor,
+  sampleOccludedSpritePixels,
+  OFFICE_DEPTH_BANDS,
+  OFFICE_OBJECT_BOUNDS,
+  IDLE_CORNER_POSITIONS,
   perspectiveScaleForY,
   robotFrameFor,
   robotRoleRowFor,
   robotRoleScaleFor,
+  selectedAgentBubbleLines,
   statusPresentation,
   visibleSpriteBounds,
 } from '../com.github.copilot/extensions/aro-agent-monitor/assets/office.js';
@@ -128,6 +142,17 @@ test('normalizes optional roles and stages while preserving explicit reports', (
   );
 });
 
+test('monitor seeds Aro as the local idle coordinator only when opened', () => {
+  const monitor = new AgentMonitor();
+  assert.deepEqual(monitor.snapshot().agents, []);
+  monitor.seedCoordinator();
+  const aro = monitor.snapshot().agents.find((agent) => agent.agentId === 'aro');
+  assert.equal(aro.status, 'idle');
+  assert.equal(aro.role, 'coordinator');
+  assert.equal(aro.stage, 'dispatch');
+  assert.equal(aro.source, 'local-coordinator');
+});
+
 test('monitor tracks reported state without pretending a registry exists', () => {
   const monitor = new AgentMonitor();
   monitor.report({ agentId: 'worker-1', name: 'Worker', status: 'running' });
@@ -171,6 +196,45 @@ test('snapshot flow counts actual stages and terminal outcomes separately', () =
     failed: 1,
     cancelled: 1,
   });
+});
+
+test('live tool and assistant events create agent activity text', () => {
+  const monitor = new AgentMonitor();
+  const handlers = new Map();
+  monitor.attachSession({
+    on(type, handler) {
+      handlers.set(type, handler);
+      return () => {};
+    },
+  });
+
+  assert.equal(activityTextFromEvent({
+    data: { toolName: 'rg', detail: 'Searching office implementation' },
+  }), 'Searching office implementation');
+
+  handlers.get('subagent.started')({
+    agentId: 'implementation-specialist',
+    data: { agentDisplayName: 'Implementation Specialist', agentDescription: 'Implementing the canvas' },
+  });
+  handlers.get('tool.execution_start')({
+    agentId: 'implementation-specialist',
+    data: { toolName: 'rg', detail: 'Searching office implementation' },
+  });
+  const specialist = monitor.snapshot().agents.find(
+    (agent) => agent.agentId === 'implementation-specialist',
+  );
+  assert.equal(specialist.status, 'running');
+  assert.equal(specialist.task, 'Running rg');
+  assert.equal(specialist.detail, 'Searching office implementation');
+
+  handlers.get('assistant.message')({
+    agentId: 'implementation-specialist',
+    data: { content: 'I found the character placement logic.' },
+  });
+  const updated = monitor.snapshot().agents.find(
+    (agent) => agent.agentId === 'implementation-specialist',
+  );
+  assert.equal(updated.detail, 'I found the character placement logic.');
 });
 
 test('session events normalize roles and stages without inventing route events', () => {
@@ -230,7 +294,52 @@ test('session events normalize roles and stages without inventing route events',
   assert.equal(monitor.snapshot().flow.failed, 1);
 });
 
-test('idle filtering defaults to visible work without discarding snapshot data', () => {
+test('agent chat bubbles show verbose wrapped activity', () => {
+  assert.equal(
+    agentChatText({
+      task: 'Running rg',
+      detail: 'Searching office implementation for character placement',
+    }),
+    'Running rg — Searching office implementation for character placement',
+  );
+  const lines = wrapChatLines(
+    'Running rg — Searching office implementation for character placement',
+    28,
+    3,
+  );
+  assert.ok(lines.length >= 2);
+  assert.ok(lines.every((line) => line.length <= 28));
+});
+
+test('agent chat bubbles use live logs and expire after five seconds', () => {
+  assert.equal(
+    agentChatText({ status: 'running', task: 'Dispatch specialist', detail: 'Reviewing implementation' }),
+    'Dispatch specialist — Reviewing implementation',
+  );
+  assert.equal(agentChatOpacity(1000, 1000), 0);
+  assert.equal(agentChatOpacity(1100, 1000), 0.4);
+  assert.equal(agentChatOpacity(3000, 1000), 1);
+  assert.equal(agentChatOpacity(6000, 1000), 0);
+  assert.equal(agentChatOpacity(7000, 1000), 0);
+  assert.equal(agentChatOpacity(3000, 1000, 5000, true), 1);
+});
+
+test('selected agent bubble uses live status, task, and detail fields', () => {
+  assert.deepEqual(selectedAgentBubbleLines({
+    name: 'Aro',
+    status: 'running',
+    stage: 'route',
+    task: 'Dispatch specialist',
+    detail: 'Reviewing the implementation',
+  }), [
+    'Aro · RUNNING · ROUTE',
+    'Dispatch specialist',
+    'Reviewing the implementation',
+  ]);
+  assert.deepEqual(selectedAgentBubbleLines(null), []);
+});
+
+test('idle filtering defaults to showing all agents without discarding snapshot data', () => {
   const agents = [
     { agentId: 'worker-running', status: 'running' },
     { agentId: 'worker-idle', status: 'idle' },
@@ -238,7 +347,11 @@ test('idle filtering defaults to visible work without discarding snapshot data',
     { agentId: 'worker-idle-2', status: 'idle' },
   ];
 
-  const hidden = filterAgentVisibility(agents);
+  const visible = filterAgentVisibility(agents);
+  assert.equal(visible.idleCount, 2);
+  assert.equal(visible.visibleAgents, agents);
+
+  const hidden = filterAgentVisibility(agents, false);
   assert.equal(hidden.idleCount, 2);
   assert.deepEqual(
     hidden.visibleAgents.map((agent) => agent.agentId),
@@ -254,7 +367,7 @@ test('idle filtering defaults to visible work without discarding snapshot data',
 });
 
 test('monitor UI exposes a compact idle filter and no workflow-map eyebrow', async () => {
-  const [index, app] = await Promise.all([
+  const [index, app, styles] = await Promise.all([
     readFile(
       new URL(
         '../com.github.copilot/extensions/aro-agent-monitor/assets/index.html',
@@ -266,6 +379,10 @@ test('monitor UI exposes a compact idle filter and no workflow-map eyebrow', asy
       new URL('../com.github.copilot/extensions/aro-agent-monitor/assets/app.js', import.meta.url),
       'utf8',
     ),
+    readFile(
+      new URL('../com.github.copilot/extensions/aro-agent-monitor/assets/styles.css', import.meta.url),
+      'utf8',
+    ),
   ]);
 
   assert.doesNotMatch(index, /Isometric workflow map/);
@@ -274,11 +391,13 @@ test('monitor UI exposes a compact idle filter and no workflow-map eyebrow', asy
     index,
     /aria-controls="office-canvas office-agent-controls agent-list"/,
   );
-  assert.match(index, /id="idle-filter-label">Show idle \(0\)/);
-  assert.match(app, /let showIdle = false/);
+  assert.match(index, /id="idle-filter-label">Hide idle \(0\)/);
+  assert.match(app, /let showIdle = true/);
   assert.match(app, /office\.update\(visibleAgents, snapshot\.flow\)/);
   assert.match(app, /latestSnapshot = snapshot/);
   assert.match(app, /showIdleInput\.addEventListener\('change'/);
+  assert.doesNotMatch(styles, /\.agent-card\.is-selected/);
+  assert.match(styles, /\.agent-focus:focus[\s\S]*outline:\s*none/);
 });
 
 test('monitor UI keeps data limitations accessible without the event banner', async () => {
@@ -334,6 +453,16 @@ test('workflow office maps agent states and desk positions deterministically', (
     ]),
     { x: 496, y: 348 },
   );
+  assert.deepEqual(agentRoutePointFor({ x: 210, y: 300 }, { x: 750, y: 300 }), {
+    x: 480,
+    y: 380,
+    direct: false,
+  });
+  assert.deepEqual(agentRoutePointFor({ x: 280, y: 170 }, { x: 680, y: 170 }), {
+    x: 680,
+    y: 170,
+    direct: true,
+  });
   assert.equal(statusPresentation('unknown').label, 'Idle');
   assert.deepEqual(
     flowTimeline({
@@ -372,7 +501,25 @@ test('timeline strip is removed and office uses supplied agent events', async ()
     /record\.status === 'completed'\)[\s\S]*?context\.arc/,
   );
   assert.match(officeSource, /office-background\.png/);
+  assert.match(officeSource, /#drawStandPulse/);
+  assert.match(officeSource, /stageChangedAt/);
   assert.match(app, /office\.update\(visibleAgents, snapshot\.flow\)/);
+});
+
+test('workflow office places newly observed characters immediately without loading bubbles', async () => {
+  const officeSource = await readFile(
+    new URL('../com.github.copilot/extensions/aro-agent-monitor/assets/office.js', import.meta.url),
+    'utf8',
+  );
+  assert.doesNotMatch(
+    officeSource,
+    /x:\s*this\.reducedMotion\s*\?\s*target\.x\s*:\s*92/,
+  );
+  assert.match(
+    officeSource,
+    /x:\s*target\.x[\s\S]*y:\s*target\.y[\s\S]*routeVia:\s*null/,
+  );
+  assert.match(officeSource, /chatAt:\s*0[\s\S]*chatText:\s*''/);
 });
 
 test('workflow office maps statuses to sprite frames and crops transparent margins', () => {
@@ -476,6 +623,115 @@ test('workflow office depth-sorts agents and keeps hit areas tied to rendered sc
   assert.equal(front.y + front.height, 400 + 50 * labelScaleForAgent('specialist', 400));
 });
 
+test('workflow office separates character occlusion from labels and hit areas', () => {
+  const server = OFFICE_OBJECT_BOUNDS.find(({ id }) => id === 'server-rack');
+  const consoleObject = OFFICE_OBJECT_BOUNDS.find(({ id }) => id === 'review-console');
+  assert.equal(occlusionObjectBounds(server).left, 402);
+  assert.equal(depthBandForY(110), 'rear');
+  assert.equal(depthBandForY(300), 'middle');
+  assert.equal(depthBandForY(500), 'front');
+
+  const rearSprite = { left: 420, top: 110, right: 470, bottom: 170 };
+  const frontSprite = { left: 320, top: 230, right: 380, bottom: 290 };
+  assert.equal(occlusionRelationForSprite(rearSprite, server, 110), 'rear');
+  assert.equal(occlusionRelationForSprite(frontSprite, consoleObject, 500), 'front');
+  assert.equal(occlusionRelationForSprite({ left: 0, top: 0, right: 10, bottom: 10 }, server, 110), 'none');
+  assert.equal(characterSpriteOcclusionFor(rearSprite, server, 110, {
+    foregroundAvailable: false,
+    maskAvailable: true,
+  }), false);
+  assert.equal(robotFrameFor('running', false, 0, true), 2);
+  assert.equal(robotFrameFor('running', false, 5000, true), 2);
+  assert.equal(hologramPulse(0, true), 0);
+  assert.equal(hologramPulse(5000, true), 0);
+
+  assert.deepEqual(depthSortedAgents([
+    { y: 300, agent: { agentId: 'first' } },
+    { y: 300, agent: { agentId: 'second' } },
+  ]).map(({ agent }) => agent.agentId), ['first', 'second']);
+  const hit = agentHitAreaFor(320, 300, 'specialist');
+  assert.equal(hit.left, undefined);
+  assert.equal(hit.x + hit.width / 2, 320);
+});
+
+test('workflow office samples sprite and mask alpha before occluding pixels', () => {
+  const sprite = {
+    width: 2,
+    height: 2,
+    data: new Uint8ClampedArray([
+      255, 255, 255, 255,  255, 255, 255, 255,
+      255, 255, 255, 255,  255, 255, 255, 0,
+    ]),
+  };
+  const mask = {
+    width: 12,
+    height: 22,
+    data: new Uint8ClampedArray(12 * 22 * 4),
+  };
+  for (const [x, y] of [[10, 20], [10, 21], [11, 21]]) {
+    const offset = (y * mask.width + x) * 4;
+    mask.data[offset] = 255;
+    mask.data[offset + 1] = 255;
+    mask.data[offset + 2] = 255;
+    mask.data[offset + 3] = 255;
+  }
+
+  const source = { left: 0, top: 0, width: 2, height: 2 };
+  const destination = { left: 10, top: 20, width: 2, height: 2 };
+  const overlap = { left: 10, top: 20, right: 12, bottom: 22 };
+  assert.deepEqual(
+    sampleOccludedSpritePixels(sprite, source, destination, mask, overlap).map(({ x, y }) => [x, y]),
+    [[10, 20], [10, 21]],
+  );
+
+  const server = OFFICE_OBJECT_BOUNDS.find(({ id }) => id === 'server-rack');
+  const rearSprite = { left: 420, top: 110, right: 470, bottom: 170 };
+  const occlusionMask = {
+    width: 960,
+    height: 576,
+    data: new Uint8ClampedArray(960 * 576 * 4),
+  };
+  for (const [x, y] of [[420, 110], [421, 110], [420, 111]]) {
+    const offset = (y * occlusionMask.width + x) * 4;
+    occlusionMask.data[offset + 3] = 255;
+  }
+  const characterDestination = { left: 420, top: 110, width: 50, height: 60 };
+  assert.equal(characterSpriteOcclusionFor(rearSprite, server, 110, {
+    spriteImageData: sprite,
+    spriteSource: source,
+    spriteDestination: characterDestination,
+    maskImageData: occlusionMask,
+  }), true);
+
+  const transparentMask = {
+    width: 960,
+    height: 576,
+    data: new Uint8ClampedArray(960 * 576 * 4),
+  };
+  assert.equal(
+    sampleOccludedSpritePixels(
+      sprite,
+      source,
+      destination,
+      transparentMask,
+      overlap,
+    ).length,
+    0,
+  );
+  assert.equal(characterSpriteOcclusionFor(rearSprite, server, 110, {
+    spriteImageData: sprite,
+    spriteSource: source,
+    spriteDestination: characterDestination,
+    maskImageData: transparentMask,
+  }), false);
+
+  const labelBefore = labelScaleForAgent('specialist', 300);
+  const hitBefore = agentHitAreaFor(320, 300, 'specialist');
+  sampleOccludedSpritePixels(sprite, source, destination, mask, overlap);
+  assert.equal(labelScaleForAgent('specialist', 300), labelBefore);
+  assert.deepEqual(agentHitAreaFor(320, 300, 'specialist'), hitBefore);
+});
+
 function pointInPolygon([x, y], polygon) {
   let inside = false;
   for (let index = 0, previous = polygon.length - 1; index < polygon.length; previous = index, index += 1) {
@@ -547,6 +803,38 @@ function segmentIntersectsRect([ax, ay], [bx, by], rect) {
   );
 }
 
+test('workflow office validates foreground assets and keep fallback assets separate', async () => {
+  for (const name of ['office-background.png', 'office-foreground.png', 'office-occlusion-mask.png']) {
+    const image = await readFile(new URL(`../com.github.copilot/extensions/aro-agent-monitor/assets/${name}`, import.meta.url));
+    assert.equal(image.readUInt32BE(16), 960, `${name} width`);
+    assert.equal(image.readUInt32BE(20), 576, `${name} height`);
+  }
+
+  const officeSource = await readFile(
+    new URL('../com.github.copilot/extensions/aro-agent-monitor/assets/office.js', import.meta.url),
+    'utf8',
+  );
+  const monitorSource = await readFile(
+    new URL('../com.github.copilot/extensions/aro-agent-monitor/monitor.js', import.meta.url),
+    'utf8',
+  );
+  assert.match(officeSource, /office-foreground\.png/);
+  assert.match(officeSource, /office-occlusion-mask\.png/);
+  assert.match(officeSource, /naturalWidth === 960 && image\.naturalHeight === 576/);
+  assert.doesNotMatch(
+    officeSource.slice(
+      officeSource.indexOf('#drawScene(now)'),
+      officeSource.indexOf('#drawStandPulse(now)'),
+    ),
+    /context\.drawImage\(this\.foregroundImage/,
+  );
+  assert.match(officeSource, /#drawCharacterSpriteOcclusion/);
+  assert.match(officeSource, /\/office-background\.png/);
+  assert.match(officeSource, /\/robot-sprites\.png/);
+  assert.match(monitorSource, /\['office-foreground\.png', 'office-foreground\.png'\]/);
+  assert.match(monitorSource, /\['office-occlusion-mask\.png', 'office-occlusion-mask\.png'\]/);
+});
+
 test('workflow office secures hologram geometry and reduced-motion behavior', () => {
   assert.equal(Object.isFrozen(REVIEW_ROOM_GEOMETRY), true);
   assert.equal(Object.isFrozen(REVIEW_ROOM_GEOMETRY.floor), true);
@@ -581,7 +869,7 @@ test('workflow office secures hologram geometry and reduced-motion behavior', ()
     REVIEW_ROOM_GEOMETRY.floor[1][1] - REVIEW_ROOM_GEOMETRY.wallHeight >= 0,
     'the glass wall must remain within the 960x576 map',
   );
-  assert.equal(OFFICE_DESK_GEOMETRY.length, 12);
+  assert.equal(OFFICE_DESK_GEOMETRY.length, 8);
   for (const point of OFFICE_DESK_GEOMETRY) {
     assert.equal(
       pointInPolygon(point, REVIEW_ROOM_GEOMETRY.floor),
@@ -631,6 +919,9 @@ test('workflow office anchors roles without covering the chamber table', () => {
   }
   assert.deepEqual(agentPositionFor('coordinator', 'route', 0), { x: 92, y: 414, slot: 0 });
   assert.deepEqual(agentPositionFor('coordinator', 'dispatch', 0), { x: 480, y: 330, slot: 0 });
+  assert.deepEqual(agentPositionFor('coordinator', 'dispatch', 0, 'idle'), { x: 480, y: 330, slot: 0 });
+  assert.deepEqual(agentPositionFor('judge', 'dispatch', 0, 'idle'), IDLE_CORNER_POSITIONS[0]);
+  assert.deepEqual(agentPositionFor('specialist', 'dispatch', 1, 'idle'), IDLE_CORNER_POSITIONS[1]);
   assert.deepEqual(agentPositionFor('specialist', 'route', 1), { x: 530, y: 340, slot: 1 });
   assert.deepEqual(agentPositionFor('specialist', 'done', 1, 'completed'), { x: 480, y: 398, slot: 1 });
   assert.deepEqual(agentPositionFor('specialist', 'running', 1, 'failed'), { x: 92, y: 414, slot: 1 });
