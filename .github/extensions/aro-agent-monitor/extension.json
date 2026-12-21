@@ -1,0 +1,78 @@
+{
+  "version": 1,
+  "initialization": "module",
+  "canvases": [
+    {
+      "id": "aro-agent-monitor",
+      "displayName": "Aro Agent Monitor",
+      "description": "Shows running agents from session events and validated status reports.",
+      "icon": "./icon.png",
+      "actions": [
+        {
+          "name": "update_agent_status",
+          "description": "Reports or updates one agent's current status.",
+          "inputSchema": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "agentId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              },
+              "name": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 120
+              },
+              "status": {
+                "type": "string",
+                "enum": ["running", "idle", "completed", "failed", "cancelled"]
+              },
+              "task": {
+                "type": "string",
+                "maxLength": 500
+              },
+              "model": {
+                "type": "string",
+                "maxLength": 160
+              },
+              "detail": {
+                "type": "string",
+                "maxLength": 500
+              },
+              "role": {
+                "type": "string",
+                "enum": ["coordinator", "judge", "specialist"]
+              },
+              "stage": {
+                "type": "string",
+                "enum": ["route", "dispatch", "running", "review", "done"]
+              },
+              "domain": {
+                "type": "string",
+                "enum": [
+                  "Code",
+                  "Research",
+                  "Architecture",
+                  "Infrastructure",
+                  "Security",
+                  "Business",
+                  "General",
+                  "Data",
+                  "AI",
+                  "Content"
+                ]
+              }
+            },
+            "required": ["agentId", "name", "status"]
+          }
+        },
+        {
+          "name": "refresh_status",
+          "description": "Returns the monitor's current agent snapshot."
+        }
+      ]
+    }
+  ]
+}

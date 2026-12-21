@@ -14,7 +14,6 @@ import {
   SimulatedAroSession,
   startPreview,
 } from '../scripts/preview.mjs';
-
 test('preview seeds the coordinator and follows the bounded session scenario', async () => {
   const output = [];
   const preview = await startPreview({
@@ -60,6 +59,38 @@ test('preview seeds the coordinator and follows the bounded session scenario', a
   }
 });
 
+test('preview serves the integrated background without overlay asset URLs', async () => {
+  const preview = await startPreview({
+    port: 0,
+    timeScale: 0,
+    log: () => {},
+  });
+  try {
+    const background = await fetch(new URL('/office-background.png', preview.url));
+    assert.equal(background.status, 200);
+    assert.equal(background.headers.get('content-type'), 'image/png');
+    await background.body.cancel();
+    for (const name of [
+      'domain-logo-code.png',
+      'domain-logo-research.png',
+      'domain-logo-architecture.png',
+      'domain-logo-infrastructure.png',
+      'domain-logo-security.png',
+      'domain-logo-business.png',
+      'hologram-table.png',
+      'hologram-table-occlusion-mask.png',
+      'office-foreground.png',
+      'office-occlusion-mask.png',
+    ]) {
+      const response = await fetch(new URL(`/${name}`, preview.url));
+      assert.equal(response.status, 404, name);
+      await response.body.cancel();
+    }
+  } finally {
+    await preview.close();
+  }
+});
+
 test('preview scenario has distinct stages, models, failure, and judge review', () => {
   const statusSteps = previewScenario.filter((step) => step.type === 'agent.status');
   assert.equal(statusSteps[0].data.stage, 'route');
@@ -67,6 +98,10 @@ test('preview scenario has distinct stages, models, failure, and judge review', 
   assert.ok(statusSteps.some((step) => step.data.stage === 'review'));
   assert.ok(statusSteps.some((step) => step.data.role === 'judge'));
   assert.ok(new Set(statusSteps.map((step) => step.data.model)).size >= 4);
+  assert.deepEqual(
+    statusSteps.filter(({ data }) => data.domain).map(({ data }) => data.domain),
+    ['Architecture', 'Code', 'Research', 'Security'],
+  );
 
   const failed = previewScenario.find((step) => step.type === 'subagent.failed');
   const judge = previewScenario.find(

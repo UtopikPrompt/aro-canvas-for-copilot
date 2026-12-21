@@ -8,6 +8,19 @@ const assetRoot = path.join(path.dirname(fileURLToPath(import.meta.url)), 'asset
 const allowedStatuses = new Set(['running', 'idle', 'completed', 'failed', 'cancelled']);
 const allowedRoles = new Set(['coordinator', 'judge', 'specialist']);
 const allowedStages = new Set(['route', 'dispatch', 'running', 'review', 'done']);
+export const AGENT_DOMAINS = Object.freeze([
+  'Code',
+  'Research',
+  'Architecture',
+  'Infrastructure',
+  'Security',
+  'Business',
+  'General',
+  'Data',
+  'AI',
+  'Content',
+]);
+const allowedDomains = new Set(AGENT_DOMAINS);
 const stageRanks = new Map([...allowedStages].map((stage, index) => [stage, index]));
 const limitation =
   'Aro is shown as the local coordinator. This host exposes no authoritative live-agent registry for older or cross-session agents; live Specialist and Judge events are labelled separately from the moment the monitor opens.';
@@ -27,7 +40,8 @@ function cleanString(value, field, maxLength, { required = false } = {}) {
 
 export class ValidationError extends Error {}
 
-export const TERMINAL_RETENTION_MS = 8000;
+export const TERMINAL_RETENTION_MS = 30_000;
+export const ACTIVITY_HISTORY_LIMIT = 12;
 
 export function isTerminalAgentStatus(status) {
   return status === 'completed' || status === 'failed' || status === 'cancelled';
@@ -80,6 +94,29 @@ export function deriveAgentStage(status) {
   return 'dispatch';
 }
 
+export function inferAgentDomain({
+  agentId,
+  name,
+  task,
+  detail,
+  domain,
+} = {}) {
+  if (allowedDomains.has(domain)) return domain;
+  const identity = `${agentId || ''} ${name || ''} ${task || ''} ${detail || ''}`.toLowerCase();
+  const matchers = [
+    ['Infrastructure', /\b(?:infra(?:structure)?|devops|platform|deploy|cloud|kubernetes|k8s)\b/],
+    ['Architecture', /\b(?:architecture|architect|design system|system design)\b/],
+    ['Security', /\b(?:security|secure|audit|vulnerability|threat)\b/],
+    ['Research', /\b(?:research|investigate|discovery|benchmark|compare)\b/],
+    ['Business', /\b(?:business|product|market|finance|pricing|strategy)\b/],
+    ['Content', /\b(?:content|copy|writing|documentation|docs)\b/],
+    ['Data', /\b(?:data|database|analytics|metrics|sql)\b/],
+    ['Code', /\b(?:code|coding|implement\w*|refactor\w*|typescript|javascript|frontend|backend)\b/],
+    ['AI', /\b(?:\bai\b|machine learning|ml|model|prompt|llm)\b/],
+  ];
+  return matchers.find(([, matcher]) => matcher.test(identity))?.[0] ?? 'General';
+}
+
 export function activityTextFromEvent(event, fallback = 'Working') {
   const data = event?.data ?? {};
   const candidates = [
@@ -98,7 +135,64 @@ export function activityTextFromEvent(event, fallback = 'Working') {
     event?.task,
   ];
   const text = candidates.find((value) => typeof value === 'string' && value.trim());
-  return text ? text.trim().slice(0, 500) : fallback;
+  return redactSensitiveActivity(text ? text.trim().slice(0, 500) : fallback);
+}
+
+function redactSensitiveActivity(value) {
+  if (typeof value !== 'string') return '';
+  return value
+    .replace(
+      /\b((?:access[_-]?token|api[_-]?key|authorization|client[_-]?secret|password|secret|token))\b(\s*(?:=|:)\s*|\s+)(?!\[(?:redacted)\])["']?[^\s"',;]+["']?/gi,
+      '$1$2[redacted]',
+    )
+    .replace(/\b(bearer\s+)[^\s,;]+/gi, '$1[redacted]')
+    .replace(/\b((?:--token|--password|--with-token)(?:=|\s+))\S+/gi, '$1[redacted]')
+    .replace(/(https?:\/\/[^/\s:@]+:)[^@\s/]+@/gi, '$1[redacted]@')
+    .trim();
+}
+
+function cleanActivityString(value, field, maxLength) {
+  const cleaned = cleanString(value, field, maxLength);
+  return cleaned === undefined ? undefined : redactSensitiveActivity(cleaned);
+}
+
+function appendActivityHistory(existing, activity) {
+  const text = typeof activity === 'string' ? activity : activity?.text;
+  const completed = typeof activity === 'object' && activity?.completed === true;
+  const cleanedText = redactSensitiveActivity(String(text || '')).slice(0, 500);
+  const cleaned = completed
+    ? cleanedText.replace(/^(?:finished|completed)\s*:?\s*/i, '').trim()
+    : cleanedText;
+  if (!cleaned) return existing || [];
+  const history = Array.isArray(existing) ? [...existing] : [];
+  const kind = typeof activity === 'object' && typeof activity?.kind === 'string'
+    ? activity.kind
+    : 'activity';
+  if (completed) {
+    const matchingIndex = history.findLastIndex(
+      (entry, index) =>
+        index >= 0
+        && !entry?.completed
+        && entry?.kind !== 'error'
+        && (entry?.kind === kind || kind === 'complete'),
+    );
+    const previousIndex = matchingIndex >= 0
+      ? matchingIndex
+      : history.findLastIndex((entry) => !entry?.completed && entry?.kind !== 'error');
+    if (previousIndex >= 0) {
+      history[previousIndex] = Object.freeze({
+        ...history[previousIndex],
+        completed: true,
+      });
+      return history.slice(-ACTIVITY_HISTORY_LIMIT);
+    }
+  }
+  history.push({
+    kind,
+    text: cleaned,
+    ...(completed ? { completed: true } : {}),
+  });
+  return history.slice(-ACTIVITY_HISTORY_LIMIT);
 }
 
 function compactActionTarget(value) {
@@ -109,12 +203,6 @@ function compactActionTarget(value) {
   return segments.length > 3
     ? segments.slice(-3).join('/')
     : normalized;
-}
-
-function compactFileName(value) {
-  if (typeof value !== 'string') return '';
-  const normalized = value.replace(/\\/g, '/');
-  return normalized.split('/').filter(Boolean).pop() || '';
 }
 
 function eventActionInput(event) {
@@ -138,6 +226,65 @@ function eventActionInput(event) {
   return '';
 }
 
+function eventActionArguments(event) {
+  const raw = event?.data?.arguments ?? event?.data?.argumentsJson ?? event?.data?.input;
+  if (!raw) return {};
+  if (typeof raw === 'object' && !Array.isArray(raw)) return raw;
+  if (typeof raw !== 'string') return {};
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function lineRangeFromArguments(input) {
+  const start =
+    input.lineStart
+    ?? input.startLine
+    ?? input.start
+    ?? input.view_range?.[0];
+  const end =
+    input.lineEnd
+    ?? input.endLine
+    ?? input.end
+    ?? input.view_range?.[1];
+  if (start === undefined && end === undefined) {
+    if (input.range === undefined || input.range === null) return '';
+    return String(input.range);
+  }
+  if (start === undefined) return `1 to ${end}`;
+  if (end === undefined || end === -1) return `${start} to end`;
+  return `${start} to ${end}`;
+}
+
+export function activityKindFromEvent(event, kind = 'tool-start') {
+  if (kind === 'agent-start') return 'agent';
+  if (kind === 'agent-complete') return 'complete';
+  if (kind === 'agent-failed') return 'error';
+  const data = event?.data ?? {};
+  if (data.success === false || kind === 'assistant-error') return 'error';
+  const toolName = String(data.toolName || data.tool || data.name || '').toLowerCase();
+  if (toolName.includes('search') || /(?:^|[._-])(rg)(?:$|[._-])/.test(toolName)) return 'search';
+  if (toolName.includes('read') || toolName.includes('view') || toolName.includes('screenshot')) {
+    return 'read';
+  }
+  if (toolName.includes('edit') || toolName.includes('write') || toolName.includes('patch')) {
+    return 'edit';
+  }
+  if (toolName.includes('task') || toolName.includes('agent') || toolName.includes('dispatch')) {
+    return 'agent';
+  }
+  if (
+    toolName.includes('powershell')
+    || toolName.includes('terminal')
+    || toolName.includes('run')
+    || toolName.includes('command')
+  ) return 'terminal';
+  return kind === 'tool-complete' ? 'complete' : 'activity';
+}
+
 export function actionSummaryFromEvent(event, kind = 'tool-start') {
   const data = event?.data ?? {};
   const pertinentText = activityTextFromEvent(event, '');
@@ -154,6 +301,7 @@ export function actionSummaryFromEvent(event, kind = 'tool-start') {
     || '';
   const toolName = String(rawToolName).replace(/^[^.]+\./, '');
   const rawInput = eventActionInput(event);
+  const input = eventActionArguments(event);
   let target = '';
 
   try {
@@ -177,7 +325,7 @@ export function actionSummaryFromEvent(event, kind = 'tool-start') {
   } catch {
     target = rawInput;
   }
-  target = compactActionTarget(String(target).trim());
+  target = String(target).trim();
 
   const toolKey = toolName.toLowerCase();
   let action = '';
@@ -188,11 +336,16 @@ export function actionSummaryFromEvent(event, kind = 'tool-start') {
   } else if (toolKey === 'skill' || toolKey.includes('skill')) {
     action = target ? `Read skill ${target}` : 'Read skill';
   } else if (toolKey.includes('apply_patch') || toolKey.includes('edit') || toolKey.includes('write')) {
-    action = target ? `Editing ${target}` : 'Editing files';
+    action = target ? `Edit ${compactActionTarget(target)}` : 'Edit files';
   } else if (toolKey.includes('view') || toolKey.includes('read') || toolKey.includes('screenshot')) {
-    action = target ? `Inspecting ${compactFileName(target)}` : 'Inspecting files';
+    const path = String(input.path || input.file || input.filePath || target).trim();
+    const range = lineRangeFromArguments(input);
+    action = path
+      ? `Read ${path}${range ? `, lines ${range}` : ''}`
+      : 'Read file';
   } else if (toolKey.includes('rg') || toolKey.includes('search')) {
-    action = target ? `Searching ${target}` : 'Searching code';
+    const query = String(input.pattern || input.query || target).trim();
+    action = query ? `Search for ${query}` : 'Search code';
   } else if (toolKey.includes('task') || toolKey.includes('agent')) {
     action = target ? `Dispatching ${target}` : 'Dispatching agent';
   } else if (toolKey.includes('skill')) {
@@ -211,15 +364,19 @@ export function actionSummaryFromEvent(event, kind = 'tool-start') {
   }
 
   if (kind === 'tool-complete' && hasSpecificActivity) {
-    return data.success === false ? `Failed: ${pertinentText}` : `Finished: ${pertinentText}`;
+    return redactSensitiveActivity(
+      data.success === false ? `Failed: ${pertinentText}` : `Finished: ${pertinentText}`,
+    );
   }
   if (hasSpecificActivity && kind !== 'tool-complete') {
-    return pertinentText;
+    return redactSensitiveActivity(pertinentText);
   }
   if (kind === 'tool-complete') {
-    return data.success === false ? `Failed: ${action}` : `Finished: ${action}`;
+    return redactSensitiveActivity(
+      data.success === false ? `Failed: ${action}` : `Finished: ${action}`,
+    );
   }
-  return action;
+  return redactSensitiveActivity(action);
 }
 
 export function validateStatusInput(input) {
@@ -236,6 +393,7 @@ export function validateStatusInput(input) {
     'detail',
     'role',
     'stage',
+    'domain',
   ]);
   for (const key of Object.keys(input)) {
     if (!knownKeys.has(key)) throw new ValidationError(`Unknown field: ${key}.`);
@@ -254,16 +412,20 @@ export function validateStatusInput(input) {
   if (input.stage !== undefined && !allowedStages.has(input.stage)) {
     throw new ValidationError('stage must be route, dispatch, running, review, or done.');
   }
+  if (input.domain !== undefined && !allowedDomains.has(input.domain)) {
+    throw new ValidationError(`domain must be one of: ${AGENT_DOMAINS.join(', ')}.`);
+  }
 
   return {
     agentId,
     name: cleanString(input.name, 'name', 120, { required: true }),
     status: input.status,
-    task: cleanString(input.task, 'task', 500),
+    task: cleanActivityString(input.task, 'task', 500),
     model: cleanString(input.model, 'model', 160),
-    detail: cleanString(input.detail, 'detail', 500),
+    detail: cleanActivityString(input.detail, 'detail', 500),
     role: input.role ?? inferAgentRole(input),
     stage: input.stage ?? deriveAgentStage(input.status),
+    domain: input.domain ?? inferAgentDomain(input),
   };
 }
 
@@ -318,7 +480,8 @@ export class AgentMonitor {
         this.activeSubagentId = agentId;
         const action = name === 'Aro'
           ? 'Starting coordination'
-          : `Dispatching ${name}`;
+          :           `Dispatching ${name}`;
+        const activity = redactSensitiveActivity(data.agentDescription || action);
         this.#setAgent({
           agentId,
           name,
@@ -327,10 +490,20 @@ export class AgentMonitor {
             agentId,
             name: data.agentDisplayName || data.agentName || 'Agent',
           }),
+          domain: inferAgentDomain({
+            ...data,
+            agentId,
+            name: data.agentDisplayName || data.agentName || 'Agent',
+            task: data.agentDescription || activity,
+          }),
           stage: 'running',
           task: action,
           model: data.model,
-          detail: data.agentDescription || action,
+          detail: activity,
+          activityHistory: appendActivityHistory(undefined, {
+            kind: 'agent',
+            text: activity,
+          }),
           source: 'session-event',
           startedAt: event.timestamp || new Date().toISOString(),
         });
@@ -368,13 +541,26 @@ export class AgentMonitor {
             model: data.model || existing?.model,
             task:
               nextStatus === 'completed'
-                ? `Finished ${existing?.name || 'agent'}`
+                ? existing?.task || `Finished ${existing?.name || 'agent'}`
                 : `Stopped ${existing?.name || 'agent'}`,
             detail:
               data.error
-              || (data.durationMs !== undefined
-                ? `Completed in ${data.durationMs} ms`
-                : existing?.detail),
+                ? redactSensitiveActivity(data.error)
+                : existing?.detail || (data.durationMs !== undefined
+                  ? `Completed in ${data.durationMs} ms`
+                  : undefined),
+            activityHistory: appendActivityHistory(
+              existing?.activityHistory,
+              {
+                completed: nextStatus === 'completed',
+                kind: nextStatus === 'completed' ? 'agent' : 'error',
+                text: data.error
+                  ? `Failed: ${data.error}`
+                  : nextStatus === 'completed'
+                    ? `Completed ${existing?.name || 'agent'}`
+                    : `Stopped ${existing?.name || 'agent'}`,
+              },
+            ),
             source: 'session-event',
             completedAt: event.timestamp || new Date().toISOString(),
           });
@@ -417,7 +603,7 @@ export class AgentMonitor {
           kind === 'assistant'
             ? activity
             : `${activity}${resultText}`;
-
+        const completed = kind === 'tool-complete' && data.success !== false;
         this.#setAgent({
           ...existing,
           agentId,
@@ -429,8 +615,13 @@ export class AgentMonitor {
             existing?.role
             ?? (agentId === 'aro' ? 'coordinator' : inferAgentRole({ agentId, name })),
           stage: existing?.stage === 'done' ? 'done' : 'running',
-          task: activity,
-          detail: detailText,
+          task: completed ? existing?.task || activity : activity,
+          detail: completed ? existing?.detail || detailText : detailText,
+          activityHistory: appendActivityHistory(existing?.activityHistory, {
+            completed,
+            kind: activityKindFromEvent(event, kind),
+            text: detailText,
+          }),
           model: data.model || existing?.model,
           source: existing?.source || 'session-event',
           startedAt: existing?.startedAt || event?.timestamp || new Date().toISOString(),
@@ -532,6 +723,15 @@ export class AgentMonitor {
       record.role ??
       existing?.role ??
       inferAgentRole({ agentId: record.agentId, name: record.name });
+    const domain =
+      record.domain ??
+      existing?.domain ??
+      inferAgentDomain({
+        agentId: record.agentId,
+        name: record.name,
+        task: record.task,
+        detail: record.detail,
+      });
     const requestedStage = record.stage ?? deriveAgentStage(record.status);
     const stageRegresses =
       !explicitStage &&
@@ -550,6 +750,7 @@ export class AgentMonitor {
     const next = {
       ...record,
       role,
+      domain,
       status,
       stage,
       startedAt: laterTimestamp(existing?.startedAt, record.startedAt),
@@ -558,24 +759,36 @@ export class AgentMonitor {
     };
     this.agents.set(next.agentId, next);
     if (isTerminalAgentStatus(next.status)) {
-      if (!this.terminalTimers.has(next.agentId)) {
-        const timer = setTimeout(() => {
-          this.terminalTimers.delete(next.agentId);
-          const current = this.agents.get(next.agentId);
-          if (current && terminalAgentExpired(current)) {
-            this.agents.delete(next.agentId);
-            this.updatedAt = new Date().toISOString();
-            this.#notify();
-          }
-        }, TERMINAL_RETENTION_MS);
-        this.terminalTimers.set(next.agentId, timer);
-      }
+      this.#scheduleTerminalRemoval(next);
     } else if (this.terminalTimers.has(next.agentId)) {
       clearTimeout(this.terminalTimers.get(next.agentId));
       this.terminalTimers.delete(next.agentId);
     }
     this.updatedAt = now;
     this.#notify();
+  }
+
+  #scheduleTerminalRemoval(agent) {
+    const existingTimer = this.terminalTimers.get(agent.agentId);
+    if (existingTimer) clearTimeout(existingTimer);
+
+    const completedAt = Date.parse(agent.completedAt || agent.updatedAt || '');
+    const remaining = Number.isFinite(completedAt)
+      ? Math.max(0, completedAt + TERMINAL_RETENTION_MS - Date.now())
+      : TERMINAL_RETENTION_MS;
+    const timer = setTimeout(() => {
+      this.terminalTimers.delete(agent.agentId);
+      const current = this.agents.get(agent.agentId);
+      if (!current || !isTerminalAgentStatus(current.status)) return;
+      if (terminalAgentExpired(current)) {
+        this.agents.delete(agent.agentId);
+        this.updatedAt = new Date().toISOString();
+        this.#notify();
+        return;
+      }
+      this.#scheduleTerminalRemoval(current);
+    }, remaining);
+    this.terminalTimers.set(agent.agentId, timer);
   }
 
   #notify() {
@@ -885,8 +1098,6 @@ export class MonitorServer {
       ['ui-state.js', 'ui-state.js'],
       ['robot-sprites.png', 'robot-sprites.png'],
       ['office-background.png', 'office-background.png'],
-      ['office-foreground.png', 'office-foreground.png'],
-      ['office-occlusion-mask.png', 'office-occlusion-mask.png'],
       ['live-reload.js', 'live-reload.js'],
     ]);
     const fileName =

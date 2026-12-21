@@ -21,22 +21,6 @@ export function focusScrollBehavior(prefersReducedMotion) {
   return prefersReducedMotion ? 'auto' : 'smooth';
 }
 
-export function filterAgentVisibility(agents, showIdle = true) {
-  const allAgents = Array.isArray(agents) ? agents : [];
-  const idleCount = allAgents.filter((agent) => agent.status === 'idle').length;
-  return {
-    idleCount,
-    visibleAgents: showIdle
-      ? allAgents
-      : allAgents.filter((agent) => agent.status !== 'idle'),
-  };
-}
-
-export function idleFilterLabel(showIdle, idleCount) {
-  const count = Math.max(0, Number.isFinite(idleCount) ? idleCount : 0);
-  return `${showIdle ? 'Hide' : 'Show'} idle (${count})`;
-}
-
 export function visibleSelection(selectedAgentId, visibleAgents) {
   return visibleAgents.some((agent) => agent.agentId === selectedAgentId)
     ? selectedAgentId

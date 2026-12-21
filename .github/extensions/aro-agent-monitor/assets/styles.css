@@ -1,0 +1,315 @@
+:root {
+  color-scheme: light dark;
+  font-family:
+    Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  background: Canvas;
+  color: CanvasText;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  min-width: 18rem;
+}
+
+main {
+  width: min(72rem, 100%);
+  margin: 0 auto;
+  padding: clamp(1rem, 3vw, 2rem);
+}
+
+.section-heading,
+.form-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+h2,
+p {
+  margin-top: 0;
+}
+
+h2 {
+  margin-bottom: 0;
+}
+
+.report-panel {
+  margin-block: 1.25rem;
+  padding: 1rem;
+  border: 1px solid color-mix(in srgb, GrayText 45%, transparent);
+  border-radius: 0.75rem;
+  background: color-mix(in srgb, Canvas 92%, Highlight 8%);
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.office-panel {
+  overflow: hidden;
+  /* margin-block: 1.25rem; */
+  border: 1px solid #315d67;
+  border-radius: 0.85rem;
+  background:
+    radial-gradient(circle at 50% 0%, #1d3943 0%, transparent 42%),
+    #07111a;
+  color: #eef5fa;
+  box-shadow: 0 1rem 3rem color-mix(in srgb, #001018 65%, transparent);
+}
+
+.office-heading {
+  padding: 1rem 1.1rem 0.9rem;
+  border-bottom: 1px solid #294d59;
+  background: linear-gradient(90deg, #10212c, #162f39 55%, #10212c);
+}
+
+.office-heading h2 {
+  color: #f5f9fc;
+}
+
+.office-heading-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.75rem;
+}
+
+.office-summary {
+  color: #b8c8d8;
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 0.78rem;
+  text-align: right;
+}
+
+.canvas-wrap {
+  position: relative;
+  overflow: hidden;
+  width: 100%;
+  background: #15202c;
+}
+
+#office-canvas {
+  display: block;
+  width: 100%;
+  aspect-ratio: 1 / 1;
+  cursor: pointer;
+}
+
+.office-instructions {
+  margin: 0;
+  padding: 0.7rem 1rem;
+  border-block: 1px solid #334352;
+  color: #aebdca;
+  font-size: 0.8rem;
+}
+
+.updated-at {
+  color: GrayText;
+  font-size: 0.82rem;
+}
+
+.agent-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(19rem, 100%), 1fr));
+  gap: 0.85rem;
+  margin: 1rem 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.agent-card {
+  height: 100%;
+  padding: 1rem;
+  border: 1px solid color-mix(in srgb, GrayText 50%, transparent);
+  border-left: 0.3rem solid GrayText;
+  border-radius: 0.65rem;
+  cursor: pointer;
+  transition:
+    background-color 140ms ease,
+    border-color 140ms ease,
+    box-shadow 140ms ease;
+}
+
+.agent-card:hover {
+  border-color: color-mix(in srgb, Highlight 58%, GrayText);
+  background: color-mix(in srgb, Canvas 94%, Highlight 6%);
+}
+
+.agent-card[aria-pressed="true"] {
+  border-color: Highlight;
+  background: color-mix(in srgb, Canvas 90%, Highlight 10%);
+  box-shadow: 0 0 0 2px color-mix(in srgb, Highlight 35%, transparent);
+}
+
+.agent-card:focus-visible {
+  outline: 3px solid Highlight;
+  outline-offset: 3px;
+}
+
+.agent-card[data-status="running"] {
+  border-left-color: #16843c;
+}
+
+.agent-card[data-status="failed"] {
+  border-left-color: #c52b2b;
+}
+
+.agent-card[data-status="cancelled"] {
+  border-left-color: #a15f00;
+}
+
+.agent-title {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.agent-title h3 {
+  margin: 0;
+}
+
+.status {
+  font-size: 0.8rem;
+  font-weight: 700;
+  text-transform: capitalize;
+}
+
+.agent-detail,
+.agent-meta {
+  overflow-wrap: anywhere;
+}
+
+.agent-detail {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  max-height: 3.2em;
+}
+
+.agent-meta {
+  color: GrayText;
+  font-size: 0.8rem;
+}
+
+.agent-activity-list {
+  display: grid;
+  gap: 0.2rem;
+  margin: 0.5rem 0;
+  padding-left: 1.25rem;
+  font-size: 0.78rem;
+}
+
+.agent-activity-list li {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  min-width: 0;
+}
+
+.agent-activity-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-activity-checkmark {
+  flex: 0 0 auto;
+  margin-left: auto;
+  color: #16843c;
+  font-weight: 800;
+}
+
+.field-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr));
+  gap: 0.8rem;
+}
+
+label {
+  display: grid;
+  gap: 0.3rem;
+  margin-top: 0.75rem;
+  font-weight: 600;
+}
+
+input,
+select,
+textarea,
+button {
+  width: 100%;
+  min-height: 2.4rem;
+  border: 1px solid GrayText;
+  border-radius: 0.45rem;
+  background: Canvas;
+  color: CanvasText;
+  font: inherit;
+}
+
+input,
+select,
+textarea {
+  padding: 0.55rem;
+}
+
+button {
+  width: auto;
+  padding: 0.55rem 0.9rem;
+  cursor: pointer;
+  background: Highlight;
+  color: HighlightText;
+}
+
+:focus-visible {
+  outline: 3px solid Highlight;
+  outline-offset: 2px;
+}
+
+summary {
+  cursor: pointer;
+  font-weight: 700;
+}
+
+@media (max-width: 32rem) {
+  .office-heading {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .office-heading-actions {
+    width: 100%;
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .office-summary {
+    text-align: left;
+  }
+
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto !important;
+  }
+
+  .agent-card {
+    transition: none;
+  }
+}

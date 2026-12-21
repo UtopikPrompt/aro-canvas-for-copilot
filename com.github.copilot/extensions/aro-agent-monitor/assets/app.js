@@ -1,28 +1,20 @@
-import { WorkflowOffice, statusPresentation } from './office.js';
+import { selectedAgentBubbleEntries, WorkflowOffice } from './office.js';
 import {
   advanceUpdateOrder,
   EMPTY_UPDATE_ORDER,
-  filterAgentVisibility,
   focusScrollBehavior,
-  idleFilterLabel,
   visibleSelection,
 } from './ui-state.js';
 
 const list = document.querySelector('#agent-list');
 const emptyState = document.querySelector('#empty-state');
-const runningCount = document.querySelector('#running-count');
 const limitation = document.querySelector('#limitation');
 const updatedAt = document.querySelector('#updated-at');
 const officeSummary = document.querySelector('#office-summary');
-const officeControls = document.querySelector('#office-agent-controls');
-const showIdleInput = document.querySelector('#show-idle');
-const showIdleLabel = document.querySelector('#idle-filter-label');
 const canvas = document.querySelector('#office-canvas');
 let selectedAgentId = '';
 let localUpdateSequence = 0;
 let appliedUpdateOrder = EMPTY_UPDATE_ORDER;
-let latestSnapshot;
-let showIdle = true;
 
 function timeLabel(value) {
   if (!value) return '';
@@ -57,10 +49,7 @@ function selectAgent(agentId, { focus = false } = {}) {
   office.select(agentId);
   for (const card of list.querySelectorAll('.agent-card')) {
     const selected = card.dataset.agentId === agentId;
-    card.querySelector('.agent-focus')?.setAttribute('aria-pressed', String(selected));
-  }
-  for (const button of officeControls.querySelectorAll('button')) {
-    button.setAttribute('aria-pressed', String(button.dataset.agentId === agentId));
+    card.setAttribute('aria-pressed', String(selected));
   }
   const card = [...list.querySelectorAll('.agent-card')].find(
     (item) => item.dataset.agentId === agentId,
@@ -74,61 +63,16 @@ function selectAgent(agentId, { focus = false } = {}) {
   }
 }
 
-function renderOfficeControls(agents) {
-  officeControls.replaceChildren();
-  const nameCounts = new Map();
-  for (const agent of agents) {
-    const name = String(agent.name || agent.agentId || 'Agent')
-      .replace(/^\s*Aro\s*[·|:—-]\s*/i, '')
-      .trim();
-    nameCounts.set(name, (nameCounts.get(name) || 0) + 1);
-  }
-  for (const agent of agents) {
-    const presentation = statusPresentation(agent.status);
-    const baseName = String(agent.name || agent.agentId || 'Agent')
-      .replace(/^\s*Aro\s*[·|:—-]\s*/i, '')
-      .trim();
-    const labelName = nameCounts.get(baseName) > 1
-      ? `${baseName} · ${String(agent.agentId).slice(-4)}`
-      : baseName;
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.className = 'office-agent-button';
-    button.dataset.status = agent.status;
-    button.dataset.role = agent.role || 'specialist';
-    button.dataset.agentId = agent.agentId;
-    button.setAttribute('aria-pressed', String(agent.agentId === selectedAgentId));
-    button.setAttribute(
-      'aria-label',
-      `${labelName}, ${agent.role || 'specialist'}, ${presentation.label}. ${agent.task || presentation.action}`,
-    );
-    const dot = document.createElement('span');
-    dot.className = 'status-dot';
-    dot.setAttribute('aria-hidden', 'true');
-    const copy = document.createElement('span');
-    copy.textContent = `${labelName} — ${presentation.label}`;
-    button.append(dot, copy);
-    button.addEventListener('click', () => selectAgent(agent.agentId, { focus: true }));
-    officeControls.append(button);
-  }
-}
-
 function render(snapshot) {
   const allAgents = Array.isArray(snapshot.agents) ? snapshot.agents : [];
-  const { idleCount, visibleAgents } = filterAgentVisibility(allAgents, showIdle);
   const activeElement = document.activeElement;
   const focusWasInAgentList = list.contains(activeElement);
-  const focusWasInOfficeControls = officeControls.contains(activeElement);
   const focusedAgentId =
     activeElement?.closest?.('[data-agent-id]')?.dataset.agentId || selectedAgentId;
 
-  latestSnapshot = snapshot;
-  selectedAgentId = visibleSelection(selectedAgentId, visibleAgents);
+  selectedAgentId = visibleSelection(selectedAgentId, allAgents);
   office.select(selectedAgentId);
-  showIdleInput.checked = showIdle;
-  showIdleLabel.textContent = idleFilterLabel(showIdle, idleCount);
 
-  runningCount.textContent = String(snapshot.runningCount || 0);
   limitation.textContent = snapshot.limitation || '';
   updatedAt.textContent = snapshot.updatedAt ? `Updated ${timeLabel(snapshot.updatedAt)}` : '';
   const stateCounts = allAgents.reduce((counts, agent) => {
@@ -139,48 +83,48 @@ function render(snapshot) {
     .map(([status, count]) => `${count} ${status}`)
     .join(' · ');
   const totalLabel = `${allAgents.length} agent${allAgents.length === 1 ? '' : 's'}`;
-  const visibilityLabel =
-    visibleAgents.length === allAgents.length
-      ? totalLabel
-      : `${visibleAgents.length} visible of ${totalLabel}`;
   officeSummary.textContent = allAgents.length
-    ? `${visibilityLabel} · ${countLabel}`
+    ? `${totalLabel} · ${countLabel}`
     : '0 agents · office ready';
   list.replaceChildren();
-  emptyState.hidden = visibleAgents.length > 0;
+  emptyState.hidden = allAgents.length > 0;
   emptyState.textContent = allAgents.length
-    ? `No visible agents. ${idleCount} idle agent${idleCount === 1 ? ' is' : 's are'} hidden.`
+    ? ''
     : 'Waiting for agent events or status reports.';
 
   const nameCounts = new Map();
-  for (const agent of visibleAgents) {
+  for (const agent of allAgents) {
     const name = String(agent.name || agent.agentId || 'Agent')
       .replace(/^\s*Aro\s*[·|:—-]\s*/i, '')
       .trim();
     nameCounts.set(name, (nameCounts.get(name) || 0) + 1);
   }
 
-  for (const agent of visibleAgents) {
-    const card = document.createElement('li');
+  for (const agent of allAgents) {
+    const item = document.createElement('li');
+    const card = document.createElement('div');
     card.className = 'agent-card';
+    card.tabIndex = 0;
+    card.role = 'button';
     card.dataset.status = agent.status;
     card.dataset.role = agent.role || 'specialist';
     card.dataset.agentId = agent.agentId;
+    card.setAttribute('aria-pressed', String(agent.agentId === selectedAgentId));
+    card.addEventListener('click', () => selectAgent(agent.agentId));
+    card.addEventListener('keydown', (event) => {
+      if (event.key !== 'Enter' && event.key !== ' ') return;
+      event.preventDefault();
+      selectAgent(agent.agentId);
+    });
     const title = document.createElement('div');
     title.className = 'agent-title';
     const heading = document.createElement('h3');
-    const focusButton = document.createElement('button');
-    focusButton.type = 'button';
-    focusButton.className = 'agent-focus';
     const baseName = String(agent.name || agent.agentId || 'Agent')
       .replace(/^\s*Aro\s*[·|:—-]\s*/i, '')
       .trim();
-    focusButton.textContent = nameCounts.get(baseName) > 1
+    heading.textContent = nameCounts.get(baseName) > 1
       ? `${baseName} · ${String(agent.agentId).slice(-4)}`
       : baseName;
-    focusButton.setAttribute('aria-pressed', String(agent.agentId === selectedAgentId));
-    focusButton.addEventListener('click', () => selectAgent(agent.agentId));
-    heading.append(focusButton);
     title.append(heading);
     appendText(title, 'span', agent.status, 'status');
     card.append(title);
@@ -191,9 +135,30 @@ function render(snapshot) {
     if (detail && detail !== task) {
       appendText(card, 'p', detail, 'agent-detail');
     }
+    const activities = document.createElement('ol');
+    activities.className = 'agent-activity-list';
+    for (const entry of selectedAgentBubbleEntries(agent)) {
+      const row = document.createElement('li');
+      row.dataset.icon = entry.icon;
+      if (entry.completed) row.dataset.completed = 'true';
+      const label = document.createElement('span');
+      label.className = 'agent-activity-label';
+      label.textContent = entry.text;
+      row.append(label);
+      if (entry.completed) {
+        const checkmark = document.createElement('span');
+        checkmark.className = 'agent-activity-checkmark';
+        checkmark.textContent = '✓';
+        checkmark.setAttribute('aria-label', 'Completed');
+        row.append(checkmark);
+      }
+      activities.append(row);
+    }
+    if (activities.childElementCount) card.append(activities);
 
     const metadata = [
       agent.model,
+      `Domain: ${agent.domain || 'General'}`,
       `Role: ${agent.role || 'specialist'}`,
       `Stage: ${agent.stage || 'dispatch'}`,
       `Source: ${agent.source}`,
@@ -202,23 +167,21 @@ function render(snapshot) {
       .filter(Boolean)
       .join(' · ');
     appendText(card, 'p', metadata, 'agent-meta');
-    list.append(card);
+    item.append(card);
+    list.append(item);
   }
   canvas.setAttribute(
     'aria-label',
-    `Animated isometric workflow office showing ${visibleAgents.length} of ${allAgents.length} agents, with coordinator Aro as a cyan hologram on the center stand`,
+    `Animated isometric workflow office showing ${allAgents.length} agents across ten domain work spots, including six floor logos, around the central Aro staging circle`,
   );
-  office.update(visibleAgents, snapshot.flow);
-  renderOfficeControls(visibleAgents);
+  office.update(allAgents, snapshot.flow);
 
-  if (focusWasInAgentList || focusWasInOfficeControls) {
-    const candidates = focusWasInAgentList
-      ? list.querySelectorAll('.agent-focus')
-      : officeControls.querySelectorAll('.office-agent-button');
+  if (focusWasInAgentList) {
+    const candidates = list.querySelectorAll('.agent-card');
     const matching = [...candidates].find(
       (button) => button.closest('[data-agent-id]')?.dataset.agentId === focusedAgentId,
     );
-    (matching || showIdleInput).focus();
+    if (matching) matching.focus();
   }
 }
 
@@ -234,11 +197,6 @@ const office = new WorkflowOffice(canvas, {
   onSelect(agentId) {
     selectAgent(agentId, { focus: true });
   },
-});
-
-showIdleInput.addEventListener('change', () => {
-  showIdle = showIdleInput.checked;
-  if (latestSnapshot) render(latestSnapshot);
 });
 
 async function fetchState() {

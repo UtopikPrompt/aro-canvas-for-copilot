@@ -16,30 +16,35 @@ const planner = {
   agentDisplayName: 'Aro · Project Planner',
   agentDescription: 'Turns the request into an implementation and validation plan',
   model: 'GPT-5.2',
+  domain: 'Architecture',
 };
 const implementer = {
   agentId: 'implementer-01',
   agentDisplayName: 'Aro · Implementation Specialist',
   agentDescription: 'Implements the planned preview behavior',
   model: 'GPT-5.2-Codex',
+  domain: 'Code',
 };
 const validator = {
   agentId: 'validator-01',
   agentDisplayName: 'Aro · Validation Specialist',
   agentDescription: 'Runs focused tests, lint, and API smoke checks',
   model: 'Claude Sonnet 4.5',
+  domain: 'Research',
 };
 const securityAuditor = {
   agentId: 'security-auditor-01',
   agentDisplayName: 'Aro · Security Auditor',
   agentDescription: 'Checks the simulated change for unsafe behavior',
   model: 'Gemini 3 Pro',
+  domain: 'Security',
 };
 const judge = {
   agentId: 'quality-judge-01',
   agentDisplayName: 'Quality Judge',
   agentDescription: 'Reviews the completed work and the failed audit',
   model: 'GPT-5.2',
+  domain: 'Business',
 };
 
 function statusStep(agent, extra = {}) {
@@ -53,6 +58,7 @@ function statusStep(agent, extra = {}) {
       role: 'specialist',
       task: agent.agentDescription,
       model: agent.model,
+      domain: agent.domain,
       detail: agent.agentDescription,
       ...extra,
     },
@@ -291,8 +297,13 @@ export const previewScenarios = Object.freeze({
     },
   ]),
   'all-idle': Object.freeze([
-    ...['aro-coordinator', 'planner-01', 'implementer-01', 'validator-01']
-      .map((agentId, index) => ({
+    ...[
+      ['aro-coordinator', 'Aro'],
+      ['planner-01', 'Architecture'],
+      ['implementer-01', 'Code'],
+      ['validator-01', 'Research'],
+    ]
+      .map(([agentId, domain], index) => ({
         type: 'agent.status',
         weight: 1,
         data: {
@@ -303,6 +314,7 @@ export const previewScenarios = Object.freeze({
           stage: 'dispatch',
           task: 'Waiting for work',
           detail: 'All-idle preview scenario',
+          domain: index === 0 ? 'General' : domain,
         },
       })),
   ]),

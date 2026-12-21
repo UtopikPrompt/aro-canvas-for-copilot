@@ -48,6 +48,21 @@
               "stage": {
                 "type": "string",
                 "enum": ["route", "dispatch", "running", "review", "done"]
+              },
+              "domain": {
+                "type": "string",
+                "enum": [
+                  "Code",
+                  "Research",
+                  "Architecture",
+                  "Infrastructure",
+                  "Security",
+                  "Business",
+                  "General",
+                  "Data",
+                  "AI",
+                  "Content"
+                ]
               }
             },
             "required": ["agentId", "name", "status"]
