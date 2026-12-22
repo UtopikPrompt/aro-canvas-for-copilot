@@ -17,6 +17,7 @@ import {
   deriveAgentStage,
   inferAgentRole,
   inferAgentDomain,
+  normalizeSessionState,
   normalizeAgentName,
   validateStatusInput,
 } from '../com.github.copilot/extensions/aro-agent-monitor/monitor.js';
@@ -721,6 +722,76 @@ test('live tool events create action-focused agent activity text', () => {
   assert.equal(specialist.role, 'specialist');
   assert.equal(specialist.task, 'Searching office implementation');
   assert.equal(specialist.detail, 'Searching office implementation');
+});
+
+test('session lifecycle cancellation states stop stale running agents and reject later running activity', () => {
+  for (const terminalState of ['stopped', 'cancelled', 'canceled']) {
+    const monitor = new AgentMonitor();
+    const handlers = new Map();
+    monitor.seedCoordinator();
+    monitor.attachSession({
+      status: 'running',
+      on(type, handler) {
+        handlers.set(type, handler);
+        return () => {};
+      },
+    });
+    handlers.get('subagent.started')({
+      agentId: 'worker',
+      data: {
+        agentDisplayName: 'Implementation Specialist',
+        agentDescription: 'Implementing the requested change',
+      },
+    });
+
+    handlers.get(`session.${terminalState}`)({});
+
+    let snapshot = monitor.snapshot();
+    assert.equal(normalizeSessionState(terminalState), 'cancelled');
+    assert.equal(snapshot.sessionState, 'cancelled');
+    assert.equal(snapshot.runningCount, 0);
+    assert.deepEqual(
+      snapshot.agents.map(({ agentId, status }) => [agentId, status]).sort(),
+      [['aro', 'cancelled'], ['worker', 'cancelled']],
+    );
+
+    handlers.get('tool.execution_start')({
+      agentId: 'worker',
+      data: { toolName: 'apply_patch', detail: 'A stale tool start' },
+    });
+    snapshot = monitor.snapshot();
+    assert.equal(
+      snapshot.agents.find(({ agentId }) => agentId === 'worker').status,
+      'cancelled',
+      `events arriving after session.${terminalState} must not revive agent animation`,
+    );
+    assert.equal(snapshot.runningCount, 0);
+    monitor.close();
+  }
+});
+
+test('session idle and completion states settle active agents progressively', () => {
+  const monitor = new AgentMonitor();
+  const handlers = new Map();
+  monitor.attachSession({
+    on(type, handler) {
+      handlers.set(type, handler);
+      return () => {};
+    },
+  });
+  monitor.report({ agentId: 'worker', name: 'Worker', status: 'running' });
+
+  handlers.get('session.idle')({});
+  assert.equal(monitor.snapshot().sessionState, 'idle');
+  assert.equal(monitor.snapshot().agents[0].status, 'idle');
+
+  handlers.get('session.running')({});
+  monitor.report({ agentId: 'worker', name: 'Worker', status: 'running' });
+  handlers.get('session.completed')({});
+  assert.equal(monitor.snapshot().sessionState, 'completed');
+  assert.equal(monitor.snapshot().agents[0].status, 'completed');
+  assert.equal(monitor.snapshot().agents[0].stage, 'done');
+  monitor.close();
 });
 
 test('Aro recognizes accessible management operation fields with concise labels', () => {
@@ -2331,6 +2402,8 @@ test('subagent labels show an open-chat action and center a measured model capsu
 
   try {
     const office = new WorkflowOffice(canvas);
+    office.backgroundImage = {};
+    office.robotSprite = { bounds: [], bodyBounds: [] };
     office.update([
       {
         agentId: 'worker-model',
@@ -3257,7 +3330,7 @@ test('workflow office uses exact sprite cells and preserves role action effect g
   );
 });
 
-function createLifecycleOffice(t, reducedMotion = false) {
+function createLifecycleOffice(t, reducedMotion = false, assetsReady = true) {
   const originalWindow = globalThis.window;
   const originalResizeObserver = globalThis.ResizeObserver;
   const originalRequestAnimationFrame = globalThis.requestAnimationFrame;
@@ -3302,9 +3375,13 @@ function createLifecycleOffice(t, reducedMotion = false) {
   const canvas = {
     width: 0,
     height: 0,
+    attributes: new Map(),
     getContext: () => context,
     getBoundingClientRect: () => ({ width: 1024, height: 1024 }),
     addEventListener() {},
+    setAttribute(name, value) {
+      this.attributes.set(name, value);
+    },
   };
   globalThis.window = {
     devicePixelRatio: 1,
@@ -3325,8 +3402,43 @@ function createLifecycleOffice(t, reducedMotion = false) {
     if (originalCancelAnimationFrame === undefined) delete globalThis.cancelAnimationFrame;
     else globalThis.cancelAnimationFrame = originalCancelAnimationFrame;
   });
-  return new WorkflowOffice(canvas);
+  const office = new WorkflowOffice(canvas);
+  if (assetsReady) {
+    office.backgroundImage = {};
+    office.robotSprite = { bounds: [], bodyBounds: [] };
+  }
+  return office;
 }
+
+test('workflow office treats stopped and both cancelled spellings as authoritative over stale running agents', (t) => {
+  for (const terminalState of ['stopped', 'cancelled', 'canceled']) {
+    const office = createLifecycleOffice(t);
+    const agent = {
+      agentId: `stale-worker-${terminalState}`,
+      name: 'Stale Worker',
+      role: 'specialist',
+      stage: 'running',
+      status: 'running',
+      task: 'Editing the current file',
+      detail: 'Edit office.js',
+      domain: 'Code',
+    };
+    office.update([agent], undefined, 'running');
+    const record = office.agents.get(agent.agentId);
+    office.draw(1_000);
+    const movingPosition = { x: record.x, y: record.y };
+
+    office.update([agent], undefined, terminalState);
+    office.draw(2_000);
+
+    assert.equal(office.sessionState, 'cancelled');
+    assert.equal(record.status, 'cancelled');
+    assert.equal(record.agent.status, 'cancelled');
+    assert.equal(characterRenderModeFor(record.agent.status, false, record.actionKind), '');
+    assert.equal(record.x, movingPosition.x);
+    assert.equal(record.y, movingPosition.y);
+  }
+});
 
 test('workflow office renders Aro running history as a visible 255px overhead stack', (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
@@ -4338,21 +4450,46 @@ test('workflow office keeps a 1536px minimum and a centered 3:2 clipped scene', 
   assert.equal(OFFICE_OBJECT_BOUNDS.length, 0, 'floor logos must not obstruct routes');
 });
 
-test('workflow office keeps its backing dimensions stable across viewport sizes and DPR', (t) => {
+test('workflow office matches narrow and wide CSS canvas bounds at capped DPR', (t) => {
   const office = createLifecycleOffice(t, true);
   const transforms = [];
   office.context.setTransform = (...args) => transforms.push(args);
   for (const ratio of [1, 1.25, 2, 4]) {
     window.devicePixelRatio = ratio;
-    for (const width of [320, 1536, 1920]) {
-      office.canvas.getBoundingClientRect = () => ({ width, height: width * 2 / 3 });
+    for (const bounds of [
+      { width: 1536, height: 1024 },
+      { width: 1920, height: 1280 },
+    ]) {
+      office.canvas.getBoundingClientRect = () => bounds;
       office.resize();
       const effectiveRatio = Math.min(ratio, 3);
-      assert.equal(office.canvas.width, 1536 * effectiveRatio);
-      assert.equal(office.canvas.height, 1024 * effectiveRatio);
-      assert.deepEqual(transforms.at(-1), [effectiveRatio, 0, 0, effectiveRatio, 0, 0]);
+      assert.equal(office.canvas.width, Math.round(bounds.width * effectiveRatio));
+      assert.equal(office.canvas.height, Math.round(bounds.height * effectiveRatio));
+      assert.deepEqual(transforms.at(-1), [
+        office.canvas.width / OFFICE_WIDTH,
+        0,
+        0,
+        office.canvas.height / OFFICE_HEIGHT,
+        0,
+        0,
+      ]);
+      assert.equal(office.context.imageSmoothingEnabled, true);
+      assert.equal(office.context.imageSmoothingQuality, 'high');
     }
   }
+});
+
+test('workflow office uses high-quality interpolation for scaled source sprites', async () => {
+  const source = await readFile(
+    new URL('../com.github.copilot/extensions/aro-agent-monitor/assets/office.js', import.meta.url),
+    'utf8',
+  );
+  const spriteDrawing = source.slice(
+    source.indexOf('  #drawRobotSprite('),
+    source.indexOf('  #loadBackground()'),
+  );
+  assert.match(spriteDrawing, /imageSmoothingEnabled = true/);
+  assert.match(spriteDrawing, /imageSmoothingQuality = 'high'/);
 });
 
 test('workflow office loads and immediately draws the existing office background', async (t) => {
@@ -4386,6 +4523,73 @@ test('workflow office loads and immediately draws the existing office background
   image.onload();
   assert.equal(office.backgroundImage, null);
   assert.equal(draws.length, 1);
+});
+
+test('workflow office shows a stable loading state only until all scene assets are ready', async (t) => {
+  const [source, index, styles] = await Promise.all([
+    readFile(
+      new URL('../com.github.copilot/extensions/aro-agent-monitor/assets/office.js', import.meta.url),
+      'utf8',
+    ),
+    readFile(
+      new URL('../com.github.copilot/extensions/aro-agent-monitor/assets/index.html', import.meta.url),
+      'utf8',
+    ),
+    readFile(
+      new URL('../com.github.copilot/extensions/aro-agent-monitor/assets/styles.css', import.meta.url),
+      'utf8',
+    ),
+  ]);
+  assert.match(index, /class="office-loading" role="status"/);
+  assert.match(index, /Preparing agent office\.\.\./);
+  assert.match(index, /office-loading-avatar/);
+  assert.match(styles, /\.office-loading\s*\{[^}]*position:\s*absolute[^}]*inset:\s*0/s);
+  assert.match(styles, /office-loading-track::after[^}]*animation:/s);
+  assert.match(styles, /prefers-reduced-motion:[^}]+reduce[\s\S]*office-loading-track::after/);
+  assert.match(source, /#assetsReady\(\)\s*\{\s*return Boolean\(this\.backgroundImage && this\.robotSprite\)/);
+
+  const office = createLifecycleOffice(t, true, false);
+  const overlay = { hidden: false };
+  const labels = [];
+  const arcs = [];
+  office.loadingOverlay = overlay;
+  office.context.fillText = (value) => labels.push(String(value));
+  office.context.arc = (...args) => arcs.push(args);
+  office.update([{
+    agentId: 'loading-agent',
+    name: 'Legacy Loading Label',
+    stage: 'running',
+    status: 'running',
+    task: 'Wait for office assets',
+    domain: 'Code',
+  }]);
+  const record = office.agents.get('loading-agent');
+  record.x = 123;
+  record.y = 456;
+  arcs.length = 0;
+
+  office.draw(1000);
+  assert.equal(overlay.hidden, false);
+  assert.equal(office.canvas.attributes.get('aria-busy'), 'true');
+  assert.equal(record.x, 123, 'loading must not advance agent movement');
+  assert.equal(record.y, 456, 'loading must not advance agent movement');
+  assert.doesNotMatch(
+    labels.join(' '),
+    /Legacy Loading Label|NETWORK READY|Agent activity zones|Wait for office assets/,
+  );
+  assert.equal(arcs.length, 15, 'loading skeleton renders radar rings and domain pads');
+
+  office.backgroundImage = { asset: 'office-background.png' };
+  office.draw(2000);
+  assert.equal(overlay.hidden, false, 'a loaded background still waits for sprites');
+  assert.equal(record.x, 123);
+  assert.equal(record.y, 456);
+
+  office.agents.clear();
+  office.robotSprite = { assets: new Map() };
+  office.draw(3000);
+  assert.equal(overlay.hidden, true);
+  assert.equal(office.canvas.attributes.get('aria-busy'), 'false');
 });
 
 test('workflow office renders the integrated background without logo overlay requests', async () => {
@@ -4859,6 +5063,7 @@ test('workflow office selects agents after fixed-size wide and narrow display sc
     arc() {},
     fill() {},
     stroke() {},
+    drawImage() {},
     fillText() {},
     setLineDash() {},
     translate() {},
@@ -4890,6 +5095,8 @@ test('workflow office selects agents after fixed-size wide and narrow display sc
         selected = agentId;
       },
     });
+    office.backgroundImage = {};
+    office.robotSprite = { bounds: [], bodyBounds: [] };
     office.update([
       {
         agentId: 'worker-front',

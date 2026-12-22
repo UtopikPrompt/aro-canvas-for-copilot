@@ -43,6 +43,18 @@ export class ValidationError extends Error {}
 export const TERMINAL_RETENTION_MS = 30_000;
 export const ACTIVITY_HISTORY_LIMIT = 12;
 
+export function normalizeSessionState(value) {
+  const candidate = typeof value === 'string'
+    ? value
+    : value?.status ?? value?.state;
+  const normalized = String(candidate || '').trim().toLowerCase();
+  if (normalized === 'stopped' || normalized === 'stop') return 'cancelled';
+  if (normalized === 'canceled') return 'cancelled';
+  if (['running', 'active', 'started', 'working'].includes(normalized)) return 'running';
+  if (['idle', 'completed', 'cancelled'].includes(normalized)) return normalized;
+  return '';
+}
+
 export function isTerminalAgentStatus(status) {
   return status === 'completed' || status === 'failed' || status === 'cancelled';
 }
@@ -841,6 +853,7 @@ export class AgentMonitor {
     this.subagentAliases = new Map();
     this.subagentChildren = new Set();
     this.terminalTimers = new Map();
+    this.sessionState = '';
   }
 
   seedCoordinator() {
@@ -874,6 +887,46 @@ export class AgentMonitor {
     };
 
     try {
+      const setSessionState = (event) => {
+        const nextState = normalizeSessionState(
+          event?.data ?? event,
+        );
+        if (nextState) this.#setSessionState(nextState, event);
+      };
+      const initialSessionState = normalizeSessionState(
+        typeof session?.state === 'string' || typeof session?.state === 'object'
+          ? session.state
+          : session?.status,
+      );
+      if (initialSessionState) this.#setSessionState(initialSessionState);
+
+      for (const type of [
+        'session.running',
+        'session.started',
+        'session.resumed',
+      ]) {
+        subscribe(type, (event) => this.#setSessionState('running', event));
+      }
+      for (const type of [
+        'session.stopped',
+        'session.cancelled',
+        'session.canceled',
+        'session.completed',
+        'session.idle',
+      ]) {
+        subscribe(type, (event) => {
+          this.#setSessionState(normalizeSessionState(type.split('.').at(-1)), event);
+        });
+      }
+      for (const type of [
+        'session.state',
+        'session.status',
+        'session.status_changed',
+        'session.statusChanged',
+      ]) {
+        subscribe(type, setSessionState);
+      }
+
       subscribe('subagent.started', (event) => {
         const data = event?.data ?? {};
         const agentId = this.#resolveSubagentIdentity(event, { allowNew: true });
@@ -1165,6 +1218,7 @@ export class AgentMonitor {
       limitation,
       updatedAt: this.updatedAt,
       runningCount: agents.filter((agent) => agent.status === 'running').length,
+      sessionState: this.sessionState,
       agents,
       flow,
     };
@@ -1182,6 +1236,7 @@ export class AgentMonitor {
     this.agents.clear();
     this.subagentAliases.clear();
     this.subagentChildren.clear();
+    this.sessionState = '';
     this.updatedAt = new Date().toISOString();
     this.#notify();
   }
@@ -1391,6 +1446,16 @@ export class AgentMonitor {
       completedAt: laterTimestamp(existing?.completedAt, record.completedAt),
       updatedAt: now,
     };
+    if (
+      !isTerminalAgentStatus(next.status)
+      && ['idle', 'completed', 'cancelled'].includes(this.sessionState)
+    ) {
+      next.status = this.sessionState;
+      next.stage = deriveAgentStage(this.sessionState);
+      next.completedAt = ['completed', 'cancelled'].includes(this.sessionState)
+        ? next.completedAt || now
+        : next.completedAt;
+    }
     this.agents.set(next.agentId, next);
     if (isTerminalAgentStatus(next.status)) {
       this.#scheduleTerminalRemoval(next);
@@ -1400,6 +1465,41 @@ export class AgentMonitor {
     }
     this.updatedAt = now;
     this.#notify();
+  }
+
+  #setSessionState(state, event) {
+    const normalized = normalizeSessionState(state);
+    if (!normalized) return;
+    const timestamp = event?.timestamp || new Date().toISOString();
+    this.sessionState = normalized;
+    if (normalized === 'running') {
+      this.updatedAt = timestamp;
+      this.#notify();
+      return;
+    }
+    for (const agent of [...this.agents.values()]) {
+      if (agent.status !== 'running' && agent.status !== 'idle') continue;
+      const terminal = normalized === 'completed' || normalized === 'cancelled';
+      this.#setAgent({
+        ...agent,
+        status: normalized,
+        stage: deriveAgentStage(normalized),
+        task: normalized === 'cancelled'
+          ? `Stopped ${agent.name || agent.agentId}`
+          : agent.task,
+        detail: normalized === 'cancelled'
+          ? 'Session stopped'
+          : agent.detail,
+        source: 'session-event',
+        completedAt: terminal ? timestamp : undefined,
+        updatedAt: timestamp,
+      }, { explicitStage: true });
+    }
+    if (![...this.agents.values()].some((agent) =>
+      agent.status === normalized && agent.updatedAt === timestamp)) {
+      this.updatedAt = timestamp;
+      this.#notify();
+    }
   }
 
   #scheduleTerminalRemoval(agent) {

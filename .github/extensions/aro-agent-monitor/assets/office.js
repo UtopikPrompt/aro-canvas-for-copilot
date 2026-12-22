@@ -1422,7 +1422,16 @@ function text(context, value, x, y, options = {}) {
   context.textAlign = options.align || 'center';
   context.textBaseline = 'middle';
   context.fillStyle = options.color || '#dceaf4';
-  context.fillText(String(value), Math.round(x), Math.round(y));
+  const transform = context.getTransform?.();
+  const xScale = Math.abs(transform?.a || 1);
+  const yScale = Math.abs(transform?.d || 1);
+  const crispX = Number.isFinite(xScale)
+    ? Math.round(x * xScale) / xScale
+    : Math.round(x);
+  const crispY = Number.isFinite(yScale)
+    ? Math.round(y * yScale) / yScale
+    : Math.round(y);
+  context.fillText(String(value), crispX, crispY);
 }
 
 function rect(context, x, y, width, height, color, radius = 0) {
@@ -2166,7 +2175,11 @@ export class WorkflowOffice {
     this.bubbleAreas = [];
     this.robotSprite = null;
     this.backgroundImage = null;
+    this.loadingOverlay =
+      canvas.parentElement?.querySelector?.('.office-loading') || null;
     this.flow = undefined;
+    this.sessionState = '';
+    this.#syncLoadingState();
     this.canvas.addEventListener('click', (event) => this.#handleClick(event));
     this.motionQuery.addEventListener?.('change', (event) => {
       this.reducedMotion = event.matches;
@@ -2182,14 +2195,36 @@ export class WorkflowOffice {
     this.#loop();
   }
 
-  update(agents, flow) {
+  update(agents, flow, sessionState = '') {
     const observedAt = performance.now();
     this.flow = flow;
-    const incomingIds = new Set(agents.map((agent) => agent.agentId));
+    const rawSessionState = String(sessionState || '').trim().toLowerCase();
+    this.sessionState = ['stopped', 'stop', 'cancelled', 'canceled', 'cancel'].includes(rawSessionState)
+      ? 'cancelled'
+      : rawSessionState;
+    const authoritativeState = ['idle', 'completed', 'cancelled'].includes(this.sessionState)
+      ? this.sessionState
+      : '';
+    const incomingAgents = agents.map((agent) => {
+      if (
+        !authoritativeState
+        || (agent.status !== 'running' && agent.status !== 'idle')
+      ) return agent;
+      return Object.freeze({
+        ...agent,
+        status: authoritativeState,
+        stage: authoritativeState === 'completed'
+          ? 'done'
+          : authoritativeState === 'cancelled'
+            ? 'review'
+            : 'dispatch',
+      });
+    });
+    const incomingIds = new Set(incomingAgents.map((agent) => agent.agentId));
     for (const id of this.expiredIdleAgentIds) {
       if (!incomingIds.has(id)) this.expiredIdleAgentIds.delete(id);
     }
-    const visibleAgents = agents.filter((agent) => {
+    const visibleAgents = incomingAgents.filter((agent) => {
       if (!this.expiredIdleAgentIds.has(agent.agentId)) return true;
       if (agent.status === 'idle') return false;
       this.expiredIdleAgentIds.delete(agent.agentId);
@@ -2412,9 +2447,12 @@ export class WorkflowOffice {
 
   resize() {
     const ratio = Math.min(window.devicePixelRatio || 1, 3);
+    const bounds = this.canvas.getBoundingClientRect();
+    const cssWidth = bounds.width || OFFICE_WIDTH;
+    const cssHeight = bounds.height || cssWidth * OFFICE_HEIGHT / OFFICE_WIDTH;
     // Viewport sizing never changes the scene's logical coordinates.
-    this.canvas.width = Math.round(OFFICE_WIDTH * ratio);
-    this.canvas.height = Math.round(OFFICE_HEIGHT * ratio);
+    this.canvas.width = Math.max(1, Math.round(cssWidth * ratio));
+    this.canvas.height = Math.max(1, Math.round(cssHeight * ratio));
     this.context.setTransform(
       this.canvas.width / OFFICE_WIDTH,
       0,
@@ -2424,12 +2462,14 @@ export class WorkflowOffice {
       0,
     );
     this.context.imageSmoothingEnabled = true;
+    this.context.imageSmoothingQuality = 'high';
     this.draw(performance.now());
   }
 
   draw(now) {
     if (!this.context) return;
-    this.#pruneFinishedPresences(now);
+    const assetsReady = this.#assetsReady();
+    this.#syncLoadingState(assetsReady);
     const context = this.context;
     context.save();
     context.setTransform(
@@ -2443,6 +2483,11 @@ export class WorkflowOffice {
     this.#drawScene(now);
     this.hitAreas = [];
     this.bubbleAreas = [];
+    if (!assetsReady) {
+      context.restore();
+      return;
+    }
+    this.#pruneFinishedPresences(now);
     this.#drawActivityInteractions(now);
     const records = [...this.agents.values()];
     const depthRecords = depthSortedAgents(records);
@@ -2452,6 +2497,15 @@ export class WorkflowOffice {
     if (this.agents.size === 0) this.#drawEmpty();
     context.restore();
     this.#scheduleActivityExpiryRedraw(now);
+  }
+
+  #assetsReady() {
+    return Boolean(this.backgroundImage && this.robotSprite);
+  }
+
+  #syncLoadingState(assetsReady = this.#assetsReady()) {
+    if (this.loadingOverlay) this.loadingOverlay.hidden = assetsReady;
+    this.canvas.setAttribute?.('aria-busy', String(!assetsReady));
   }
 
   #loop() {
@@ -2611,6 +2665,38 @@ export class WorkflowOffice {
       context.fillStyle = gradient;
       context.fillRect(0, 0, OFFICE_WIDTH, OFFICE_HEIGHT);
     }
+    if (!this.#assetsReady()) this.#drawLoadingSkeleton();
+  }
+
+  #drawLoadingSkeleton() {
+    const context = this.context;
+    context.save();
+    context.globalAlpha = 0.22;
+    context.strokeStyle = '#7ff5e7';
+    context.lineWidth = 1;
+    context.setLineDash([3, 11]);
+    for (let x = 192; x < OFFICE_WIDTH; x += 96) {
+      line(context, [[x, 96], [x, OFFICE_HEIGHT - 96]], '#7ff5e7', 1);
+    }
+    for (let y = 128; y < OFFICE_HEIGHT; y += 96) {
+      line(context, [[96, y], [OFFICE_WIDTH - 96, y]], '#7ff5e7', 1);
+    }
+    context.setLineDash([]);
+    for (const radius of [76, 152, 228]) {
+      context.beginPath();
+      context.arc(OFFICE_WIDTH / 2, 494, radius, 0, Math.PI * 2);
+      context.stroke();
+    }
+    for (const [x, y] of DOMAIN_PAD_CENTERS) {
+      context.beginPath();
+      context.arc(x, y, 66, 0, Math.PI * 2);
+      context.stroke();
+      context.beginPath();
+      context.arc(x, y, 5, 0, Math.PI * 2);
+      context.fillStyle = '#a8fff5';
+      context.fill();
+    }
+    context.restore();
   }
 
   #drawActivityInteractions(now) {
@@ -3155,7 +3241,8 @@ export class WorkflowOffice {
     const inheritedAlpha = context.globalAlpha;
     const bakedAlpha = robotLifecycleFrameBakedAlphaFor(frame);
     context.globalAlpha = inheritedAlpha / bakedAlpha;
-    context.imageSmoothingEnabled = false;
+    context.imageSmoothingEnabled = true;
+    context.imageSmoothingQuality = 'high';
     context.shadowColor = coordinator ? '#65fff0' : presentation.color;
     context.shadowBlur = coordinator
       ? (record.agent.agentId === this.selectedId ? 26 : 16)

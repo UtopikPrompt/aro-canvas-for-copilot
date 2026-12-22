@@ -174,7 +174,7 @@ function render(snapshot) {
     'aria-label',
     `Animated isometric workflow office showing ${allAgents.length} agents across ten domain work spots, including six floor logos, around the central Aro staging circle`,
   );
-  office.update(allAgents, snapshot.flow);
+  office.update(allAgents, snapshot.flow, snapshot.sessionState);
 
   if (focusWasInAgentList) {
     const candidates = list.querySelectorAll('.agent-card');

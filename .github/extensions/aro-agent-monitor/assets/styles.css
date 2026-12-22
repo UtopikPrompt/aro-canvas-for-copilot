@@ -125,6 +125,103 @@ h2 {
   cursor: pointer;
 }
 
+.office-loading {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+  background:
+    linear-gradient(115deg, transparent 25%, rgb(127 255 239 / 8%) 50%, transparent 75%),
+    radial-gradient(circle at 50% 48%, #24444d 0%, #122630 35%, #08131b 78%);
+  color: #eefbff;
+}
+
+.office-loading[hidden] {
+  display: none;
+}
+
+.office-loading-card {
+  display: grid;
+  grid-template-columns: auto minmax(9rem, 16rem);
+  align-items: center;
+  gap: 0.8rem 1rem;
+  width: min(24rem, calc(100% - 2rem));
+  padding: 1rem 1.1rem;
+  border: 1px solid rgb(119 244 229 / 24%);
+  border-radius: 0.9rem;
+  background: rgb(5 20 29 / 78%);
+  box-shadow:
+    0 1.25rem 3rem rgb(0 5 10 / 42%),
+    inset 0 1px rgb(255 255 255 / 6%);
+  backdrop-filter: blur(8px);
+}
+
+.office-loading-avatar {
+  display: flex;
+  width: 3rem;
+  height: 3rem;
+  align-items: center;
+  justify-content: center;
+  gap: 0.35rem;
+  border: 1px solid #6ce5da;
+  border-radius: 1rem 1rem 0.8rem 0.8rem;
+  background: linear-gradient(145deg, #d9ffff, #73c9c8 58%, #3b6973);
+  box-shadow: 0 0 1.5rem rgb(101 255 240 / 30%);
+}
+
+.office-loading-eye {
+  width: 0.38rem;
+  height: 0.58rem;
+  border-radius: 50%;
+  background: #08202a;
+}
+
+.office-loading-copy {
+  display: grid;
+  gap: 0.25rem;
+}
+
+.office-loading-copy strong {
+  font-size: clamp(0.9rem, 2vw, 1.05rem);
+  letter-spacing: 0.01em;
+}
+
+.office-loading-copy span {
+  color: #9eb8c1;
+  font-size: 0.75rem;
+}
+
+.office-loading-track {
+  position: relative;
+  grid-column: 1 / -1;
+  overflow: hidden;
+  height: 0.18rem;
+  border-radius: 999px;
+  background: rgb(151 204 210 / 15%);
+}
+
+.office-loading-track::after {
+  position: absolute;
+  inset: 0;
+  width: 38%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, transparent, #77f5e8, transparent);
+  content: "";
+  animation: office-loading-scan 1.35s ease-in-out infinite;
+}
+
+@keyframes office-loading-scan {
+  from {
+    transform: translateX(-100%);
+  }
+
+  to {
+    transform: translateX(365%);
+  }
+}
+
 .office-instructions {
   margin: 0;
   padding: 0.7rem 1rem;
@@ -328,5 +425,12 @@ summary {
 
   .agent-card {
     transition: none;
+  }
+
+  .office-loading-track::after {
+    width: 100%;
+    background: rgb(119 244 229 / 60%);
+    transform: none;
+    animation: none;
   }
 }
