@@ -29,6 +29,12 @@ import {
   IDLE_RETENTION_MS,
   OFFICE_WIDTH,
   OFFICE_HEIGHT,
+  OFFICE_WORKING_AREA_MIN_DISPLAY_WIDTH,
+  OFFICE_WORKING_AREA_SCALE,
+  OFFICE_WORKING_AREA_CROP,
+  officeViewportFor,
+  officeSourceToViewport,
+  officeViewportToSource,
   OFFICE_STATION_GEOMETRY,
   DOMAIN_PAD_CENTERS,
   DOMAIN_PAD_AGENT_RADIUS,
@@ -53,6 +59,7 @@ import {
   ROBOT_CELL_HEIGHT,
   ROBOT_SHEET_WIDTH,
   ROBOT_SHEET_HEIGHT,
+  ROBOT_SPRITE_ASSETS,
   ROBOT_FRAME_DESCRIPTORS,
   CHARACTER_RENDER_MODE,
   AGENT_PRESENCE_DURATION_MS,
@@ -104,7 +111,7 @@ import {
   agentChatOpacity,
   agentChatText,
   agentLabelSecondaryText,
-  characterRenderAnchorFor,
+  characterFeetAnchorFor,
   wrapChatLines,
   assignStationSlots,
   depthSortedAgents,
@@ -2186,14 +2193,14 @@ test('character role profiles are immutable and unknown roles use specialist def
     agentChatBubbleAnchorFor('specialist', x, y, renderScale),
     { x: 320, y: 210 },
   );
-  const coordinatorAnchor = characterRenderAnchorFor('coordinator', 480, 275, 1);
+  const coordinatorAnchor = characterFeetAnchorFor('coordinator', 480, 275, 1);
   assert.deepEqual(coordinatorAnchor, { x: 480, y: 275 });
   assert.deepEqual(
-    characterRenderAnchorFor('judge', 346, 142, 0.82),
+    characterFeetAnchorFor('judge', 346, 142, 0.82),
     { x: 346, y: 142 },
   );
   assert.deepEqual(
-    characterRenderAnchorFor('specialist', 280, 170, 0.82),
+    characterFeetAnchorFor('specialist', 280, 170, 0.82),
     { x: 280, y: 170 },
   );
   const visibleFootBottom = coordinatorAnchor.y;
@@ -2485,6 +2492,30 @@ test('agent selection remains valid while all statuses stay visible', () => {
   assert.equal(visibleSelection('missing-agent', agents), '');
 });
 
+test('Aro Agent Monitor canvas begins below an accessible label without a visible office header', async () => {
+  const [canonicalIndex, mirrorIndex] = await Promise.all([
+    readFile(
+      new URL(
+        '../com.github.copilot/extensions/aro-agent-monitor/assets/index.html',
+        import.meta.url,
+      ),
+      'utf8',
+    ),
+    readFile(
+      new URL('../.github/extensions/aro-agent-monitor/assets/index.html', import.meta.url),
+      'utf8',
+    ),
+  ]);
+
+  assert.equal(mirrorIndex, canonicalIndex);
+  assert.doesNotMatch(canonicalIndex, /Agent workflow office|office-heading|office-heading-actions|office-summary["']\s+[^"']*agents/i);
+  assert.match(canonicalIndex, /<section class="office-panel" aria-label="Aro Agent Monitor">/);
+  assert.match(
+    canonicalIndex,
+    /<div id="office-summary" class="visually-hidden" aria-live="polite"><\/div>\s*<div class="canvas-wrap"/,
+  );
+});
+
 test('monitor UI omits the page header and idle filter while keeping every agent visible', async () => {
   const [index, app, styles] = await Promise.all([
     readFile(
@@ -2744,18 +2775,7 @@ test('workflow office live bubbles exclude their own rendered sprite obstacle', 
     width: 880,
     height: 880,
   });
-  office.robotSprite = {
-    image: {},
-    columns: ROBOT_FRAME_COUNT,
-    bounds: Array.from(
-      { length: ROBOT_FRAME_COUNT * ROBOT_ROW_COUNT },
-      () => visible,
-    ),
-    bodyBounds: Array.from(
-      { length: ROBOT_FRAME_COUNT * ROBOT_ROW_COUNT },
-      () => body,
-    ),
-  };
+  populateRobotSpriteAssets(office, visible, body);
   office.update([{
     agentId: 'worker-own-sprite-obstacle',
     name: 'Own Sprite Worker',
@@ -2973,7 +2993,7 @@ test('workflow office maps statuses to sprite frames and crops transparent margi
   assert.equal(robotFrameFor('running', false, 599), 4);
   assert.equal(robotFrameFor('running', false, 600), 5);
   assert.equal(robotFrameFor('running', false, 1200), 6);
-  assert.equal(robotFrameFor('running', false, 1200, false, 'coordinator'), 0);
+  assert.equal(robotFrameFor('running', false, 1200, false, 'coordinator'), 6);
   assert.equal(robotFrameFor('completed', false, 999), 74);
   assert.equal(robotFrameFor('failed', false, 999), 80);
   assert.equal(robotFrameFor('cancelled', false, 0), 86);
@@ -3093,8 +3113,8 @@ test('subagent lifecycle selection resumes running, idle, and completion sprites
       status: 'running',
       actionKind: '',
     }),
-    0,
-    'Aro keeps its stationary coordinator fallback',
+    4,
+    'Aro uses the running asset without a coordinator-specific fallback',
   );
 });
 
@@ -3128,6 +3148,42 @@ test('explicit subagent identity preserves movement despite a coordinator role v
     movement: record.movement,
   });
   assert.ok(frame >= 8 && frame <= 39);
+});
+
+test('Aro dispatch activity uses the task-executing sprite and canonical frame', {
+  timeout: 2_000,
+}, (t) => {
+  const office = createLifecycleOffice(t, true);
+  office.update([{
+    agentId: 'aro',
+    name: 'Aro',
+    role: 'coordinator',
+    stage: 'dispatch',
+    status: 'running',
+    task: 'Dispatch specialist',
+    activityHistory: [{ kind: 'agent', text: 'Dispatch specialist' }],
+  }]);
+
+  const record = office.agents.get('aro');
+  assert.equal(record.actionKind, 'task-executing');
+  assert.equal(actionFrameForKind(record.actionKind), 4);
+  const frame = robotSpriteFrameFor({
+    presence: record.presence,
+    status: record.status,
+    moving: false,
+    now: record.actionStartedAt,
+    reducedMotion: true,
+    agentId: record.agent.agentId,
+    role: record.agent.role,
+    actionKind: record.actionKind,
+    actionStartedAt: record.actionStartedAt,
+  });
+  assert.equal(frame, 4);
+  assert.equal(
+    robotCellGeometryFor(record.agent.role, frame).asset,
+    'robot-task-executing-sprites.png',
+  );
+  assert.notEqual(frame, actionFrameForKind('edit'));
 });
 
 test('workflow office sequences action frames and restarts on action changes', () => {
@@ -3211,6 +3267,9 @@ test('workflow office uses integrated action sprites as the only task-state repr
     assert.match(source, /CHARACTER_WALKING/);
     assert.match(source, /actionKind:\s*activityKindForAgent/);
     assert.match(source, /robotFrameFor\(/);
+    assert.doesNotMatch(source, /robot-(?:sprites|action-sprites|status-sprites)\.png/);
+    assert.doesNotMatch(source, /sprite\.columns\s*\|\|\s*ROBOT_FRAME_COUNT/);
+    assert.doesNotMatch(source, /#drawProceduralRobot/);
     for (const kind of ['search', 'read', 'edit', 'terminal', 'review', 'attention']) {
       assert.match(source, new RegExp(`\\b${kind}:`));
     }
@@ -3321,7 +3380,7 @@ test('workflow office uses exact sprite cells and preserves role action effect g
   assert.equal(robotCellGeometryFor('unknown', 2).top, 2048);
   assert.deepEqual(
     Object.values(ROBOT_ACTION_FRAMES),
-    [70, 40, 46, 46, 52, 52, 58, 58, 64, 64],
+    [4, 70, 40, 46, 46, 52, 52, 58, 58, 64, 64],
   );
   const visible = { x: 12, y: 24, width: 119, height: 220 };
   const body = { x: 20, y: 24, width: 96, height: 220 };
@@ -3344,7 +3403,6 @@ function createLifecycleOffice(t, reducedMotion = false, assetsReady = true) {
   const context = new Proxy(
     {
       globalAlpha: 1,
-      proceduralRobotAlphas: [],
       spriteRobotAlphas: [],
       connectorAlphas: [],
       parentChildConnectorAlphas: [],
@@ -3355,11 +3413,6 @@ function createLifecycleOffice(t, reducedMotion = false, assetsReady = true) {
       },
       restore() {
         this.globalAlpha = alphaStack.pop() ?? 1;
-      },
-      roundRect(x, y) {
-        if (x === -11 && y === -35) {
-          this.proceduralRobotAlphas.push(this.globalAlpha);
-        }
       },
       drawImage(...args) {
         if (args.length === 9) {
@@ -3410,9 +3463,27 @@ function createLifecycleOffice(t, reducedMotion = false, assetsReady = true) {
   const office = new WorkflowOffice(canvas);
   if (assetsReady) {
     office.backgroundImage = {};
-    office.robotSprite = { bounds: [], bodyBounds: [] };
+    populateRobotSpriteAssets(office);
   }
   return office;
+}
+
+function populateRobotSpriteAssets(
+  office,
+  visible = Object.freeze({ x: 0, y: 0, width: 20, height: 40 }),
+  body = Object.freeze({ x: 2, y: 0, width: 16, height: 40 }),
+) {
+  office.robotSpriteAssets.clear();
+  for (const specification of ROBOT_SPRITE_ASSETS) {
+    const frameCount = specification.columns * ROBOT_ROW_COUNT;
+    office.robotSpriteAssets.set(specification.asset, {
+      image: {},
+      columns: specification.columns,
+      bounds: Array(frameCount).fill(visible),
+      bodyBounds: Array(frameCount).fill(body),
+    });
+  }
+  office.robotSprite = { assets: office.robotSpriteAssets };
 }
 
 test('workflow office treats stopped and both cancelled spellings as authoritative over stale running agents', (t) => {
@@ -3885,38 +3956,40 @@ test('cancelled Aro remains present, stationary, and fully opaque', {
   assert.equal(record.y, y);
   assert.equal(record.renderFrame.opacity, 1);
   assert.equal(record.renderFrame.renderScale, 1);
-  assert.equal(office.context.proceduralRobotAlphas.at(-1), 1);
+  assert.equal(office.context.spriteRobotAlphas.at(-1), 1);
 });
 
 test('workflow office does not create ambient cross-domain collaboration links', (t) => {
   const office = createLifecycleOffice(t);
-  const judge = {
-    agentId: 'judge-connector',
-    role: 'judge',
-    stage: 'review',
-    status: 'idle',
+  const coordinator = {
+    agentId: 'coordinator-connector',
+    role: 'coordinator',
+    stage: 'dispatch',
+    status: 'running',
+    domain: 'Docs',
   };
   const specialist = {
     agentId: 'worker-connector',
     role: 'specialist',
-    stage: 'implementation',
+    stage: 'dispatch',
     status: 'running',
+    domain: 'Code',
   };
-  office.update([judge, specialist]);
+  office.update([coordinator, specialist]);
   const specialistRecord = office.agents.get(specialist.agentId);
   office.draw(specialistRecord.presence.startedAt + 160);
   assert.equal(office.context.connectorAlphas.length, 0);
   assert.ok(
     Math.abs(
       agentConnectorOpacity(
-        office.agents.get(judge.agentId),
+        office.agents.get(coordinator.agentId),
         specialistRecord,
         specialistRecord.presence.startedAt + 160,
       ) - 0.5,
     ) < 1e-12,
   );
 
-  for (const record of [office.agents.get(judge.agentId), specialistRecord]) {
+  for (const record of [office.agents.get(coordinator.agentId), specialistRecord]) {
     record.presence = Object.freeze({
       phase: 'present',
       startedAt: record.presence.startedAt,
@@ -3925,7 +3998,7 @@ test('workflow office does not create ambient cross-domain collaboration links',
       to: 1,
     });
   }
-  office.update([judge]);
+  office.update([coordinator]);
   const exiting = specialistRecord.presence;
   office.draw(exiting.startedAt + 160);
   assert.equal(office.agents.has(specialist.agentId), true);
@@ -3934,7 +4007,7 @@ test('workflow office does not create ambient cross-domain collaboration links',
   assert.equal(office.agents.has(specialist.agentId), false);
   assert.equal(office.context.connectorAlphas.length, 0);
 
-  office.update([judge, specialist]);
+  office.update([coordinator, specialist]);
   const reappeared = office.agents.get(specialist.agentId);
   assert.notEqual(reappeared, specialistRecord);
   assert.equal(reappeared.presence.phase, 'entering');
@@ -4018,7 +4091,7 @@ test('workflow office retains omitted agents until exit then cleans records sele
   assert.equal(office.hitAreas.length, 0);
 });
 
-test('workflow office applies one effective lifecycle alpha to procedural and PNG robot draws', (t) => {
+test('workflow office applies one effective lifecycle alpha to PNG robot draws', (t) => {
   const agent = {
     agentId: 'worker-opacity',
     name: 'Opacity Worker',
@@ -4028,27 +4101,17 @@ test('workflow office applies one effective lifecycle alpha to procedural and PN
   };
   const visible = { x: 0, y: 0, width: 20, height: 40 };
   const body = { x: 2, y: 0, width: 16, height: 40 };
-  for (const useSprite of [false, true]) {
+  {
     const office = createLifecycleOffice(t);
-    if (useSprite) {
-      office.robotSprite = {
-        image: {},
-        bounds: Array(ROBOT_FRAME_COUNT * ROBOT_ROW_COUNT).fill(visible),
-        bodyBounds: Array(ROBOT_FRAME_COUNT * ROBOT_ROW_COUNT).fill(body),
-      };
-    }
+    populateRobotSpriteAssets(office, visible, body);
     office.update([agent]);
     const record = office.agents.get(agent.agentId);
-    const alphas = useSprite
-      ? office.context.spriteRobotAlphas
-      : office.context.proceduralRobotAlphas;
+    const alphas = office.context.spriteRobotAlphas;
     for (let elapsed = 0; elapsed < AGENT_PRESENCE_DURATION_MS; elapsed += 32) {
       const now = record.presence.startedAt + elapsed;
       office.draw(now);
       const frame = robotLifecycleFrameFor(record.presence, now);
-      const effectiveAlpha = useSprite
-        ? alphas.at(-1) * robotLifecycleFrameBakedAlphaFor(frame)
-        : alphas.at(-1);
+      const effectiveAlpha = alphas.at(-1) * robotLifecycleFrameBakedAlphaFor(frame);
       assert.ok(
         Math.abs(
           effectiveAlpha - agentPresenceAt(record.presence, now).opacity
@@ -4069,9 +4132,7 @@ test('workflow office applies one effective lifecycle alpha to procedural and PN
       const now = exit.startedAt + elapsed;
       office.draw(now);
       const frame = robotLifecycleFrameFor(exit, now);
-      const effectiveAlpha = useSprite
-        ? alphas.at(-1) * robotLifecycleFrameBakedAlphaFor(frame)
-        : alphas.at(-1);
+      const effectiveAlpha = alphas.at(-1) * robotLifecycleFrameBakedAlphaFor(frame);
       assert.ok(
         Math.abs(
           effectiveAlpha - agentPresenceAt(exit, now).opacity
@@ -4091,34 +4152,24 @@ test('workflow office compensates lifecycle PNG alpha at the 160ms midpoint', (t
   };
   const visible = { x: 0, y: 0, width: 20, height: 40 };
   const body = { x: 2, y: 0, width: 16, height: 40 };
-  for (const useSprite of [false, true]) {
+  {
     const office = createLifecycleOffice(t);
-    if (useSprite) {
-      office.robotSprite = {
-        image: {},
-        bounds: Array(ROBOT_FRAME_COUNT * ROBOT_ROW_COUNT).fill(visible),
-        bodyBounds: Array(ROBOT_FRAME_COUNT * ROBOT_ROW_COUNT).fill(body),
-      };
-    }
+    populateRobotSpriteAssets(office, visible, body);
     office.update([agent]);
     const record = office.agents.get(agent.agentId);
-    const alphas = useSprite
-      ? office.context.spriteRobotAlphas
-      : office.context.proceduralRobotAlphas;
+    const alphas = office.context.spriteRobotAlphas;
     const assertMidpoint = (presence) => {
       const now = presence.startedAt + 160;
       office.draw(now);
       const state = agentPresenceAt(presence, now);
       const frame = robotLifecycleFrameFor(presence, now);
       const bakedAlpha = robotLifecycleFrameBakedAlphaFor(frame);
-      const effectiveAlpha = useSprite
-        ? alphas.at(-1) * bakedAlpha
-        : alphas.at(-1);
+      const effectiveAlpha = alphas.at(-1) * bakedAlpha;
       assert.ok(Math.abs(state.opacity - 0.5) < 1e-12);
       assert.equal(bakedAlpha, 5 / 8);
       assert.ok(Math.abs(effectiveAlpha - state.opacity) < 1e-12);
       assert.ok(
-        Math.abs(alphas.at(-1) - (useSprite ? 0.8 : 0.5)) < 1e-12,
+        Math.abs(alphas.at(-1) - 0.8) < 1e-12,
       );
     };
     assertMidpoint(record.presence);
@@ -4139,17 +4190,10 @@ test('workflow office keeps Aro and specialist normal base character alpha at 1'
   const visible = { x: 0, y: 0, width: 20, height: 40 };
   const body = { x: 2, y: 0, width: 16, height: 40 };
   for (const role of ['coordinator', 'specialist']) {
-    for (const useSprite of [false, true]) {
-      const office = createLifecycleOffice(t);
-      if (useSprite) {
-        office.robotSprite = {
-          image: {},
-          bounds: Array(ROBOT_FRAME_COUNT * ROBOT_ROW_COUNT).fill(visible),
-          bodyBounds: Array(ROBOT_FRAME_COUNT * ROBOT_ROW_COUNT).fill(body),
-        };
-      }
-      office.update([{
-        agentId: `${role}-${useSprite ? 'sprite' : 'procedural'}-alpha`,
+    const office = createLifecycleOffice(t);
+    populateRobotSpriteAssets(office, visible, body);
+    office.update([{
+        agentId: `${role}-sprite-alpha`,
         name: role === 'coordinator' ? 'Aro' : 'Alpha Specialist',
         role,
         stage: role === 'coordinator' ? 'dispatch' : 'implementation',
@@ -4157,13 +4201,10 @@ test('workflow office keeps Aro and specialist normal base character alpha at 1'
       }]);
       const record = office.agents.values().next().value;
       office.draw(record.presence.startedAt + AGENT_PRESENCE_DURATION_MS);
-      const alphas = useSprite
-        ? office.context.spriteRobotAlphas
-        : office.context.proceduralRobotAlphas;
+      const alphas = office.context.spriteRobotAlphas;
       assert.equal(record.renderFrame.opacity, 1);
       assert.equal(record.renderFrame.renderScale, 1);
       assert.equal(alphas.at(-1), 1);
-    }
   }
 });
 
@@ -4175,15 +4216,11 @@ test('canonical and mirror office rendering have no fixed coordinator alpha fact
     const source = await readFile(new URL(relativePath, import.meta.url), 'utf8');
     assert.doesNotMatch(source, /0\.82/);
     assert.doesNotMatch(source, /Math\.sin\(progress \* Math\.PI\)\s*\*\s*0\.9/);
-    const proceduralRobot = source.slice(
-      source.indexOf('  #drawProceduralRobot('),
-      source.indexOf('  #drawRobotSprite('),
-    );
+    assert.doesNotMatch(source, /#drawProceduralRobot|procedural robot/i);
     const robotSprite = source.slice(
       source.indexOf('  #drawRobotSprite('),
       source.indexOf('  #loadBackground('),
     );
-    assert.doesNotMatch(proceduralRobot, /context\.globalAlpha\s*=/);
     assert.match(
       robotSprite,
       /const bakedAlpha = robotLifecycleFrameBakedAlphaFor\(frame\)/,
@@ -4261,8 +4298,8 @@ test('workflow office uses identical uniform body scaling for Aro and specialist
   }
   assert.equal(robotRoleScaleFor('coordinator'), robotRoleScaleFor('specialist'));
   assert.deepEqual(
-    characterRenderAnchorFor('coordinator', 512, 450),
-    characterRenderAnchorFor('specialist', 512, 450),
+    characterFeetAnchorFor('coordinator', 512, 450),
+    characterFeetAnchorFor('specialist', 512, 450),
   );
 });
 
@@ -4373,7 +4410,7 @@ function segmentIntersectsRect([ax, ay], [bx, by], rect) {
   );
 }
 
-test('workflow office keeps a 1536px minimum and a centered 3:2 clipped scene', async () => {
+test('workflow office caps wide canvases and uses a centered cover crop', async () => {
   const [officeSource, monitorSource, styles, index, app, background] = await Promise.all([
     readFile(
       new URL('../com.github.copilot/extensions/aro-agent-monitor/assets/office.js', import.meta.url),
@@ -4402,7 +4439,7 @@ test('workflow office keeps a 1536px minimum and a centered 3:2 clipped scene', 
   assert.match(officeSource, /context\.drawImage\(this\.backgroundImage, 0, 0, OFFICE_WIDTH, OFFICE_HEIGHT\)/);
   assert.match(officeSource, /\/office-background\.png/);
   assert.match(officeSource, /\['robot-idle-sprites\.png', 4, 0\]/);
-  assert.match(officeSource, /image\.src = `\/\$\{specification\.asset\}`/);
+  assert.match(officeSource, /image\.src = `\/\$\{asset\}`/);
   assert.doesNotMatch(
     officeSource.slice(
       officeSource.indexOf('#drawScene(now)'),
@@ -4415,9 +4452,9 @@ test('workflow office keeps a 1536px minimum and a centered 3:2 clipped scene', 
   const wrapStyles = styles.match(/\.canvas-wrap\s*\{([^}]+)\}/)[1];
   assert.match(styles, /main\s*\{[^}]*width:\s*100%/);
   assert.match(canvasStyles, /(?:^|\s)width:\s*100%/);
-  assert.match(canvasStyles, /(?:^|\s)min-width:\s*1536px/);
-  assert.match(canvasStyles, /(?:^|\s)height:\s*auto/);
-  assert.match(canvasStyles, /aspect-ratio:\s*3\s*\/\s*2/);
+  assert.doesNotMatch(canvasStyles, /(?:^|\s)min-width:/);
+  assert.match(canvasStyles, /(?:^|\s)height:\s*100%/);
+  assert.doesNotMatch(canvasStyles, /aspect-ratio:/);
   assert.match(canvasStyles, /position:\s*absolute/);
   assert.match(canvasStyles, /(?:^|\s)left:\s*50%/);
   assert.match(canvasStyles, /(?:^|\s)top:\s*50%/);
@@ -4425,8 +4462,10 @@ test('workflow office keeps a 1536px minimum and a centered 3:2 clipped scene', 
   assert.match(wrapStyles, /overflow:\s*hidden/);
   assert.match(wrapStyles, /(?:^|\s)width:\s*100%/);
   assert.match(wrapStyles, /(?:^|\s)height:\s*auto/);
-  assert.match(wrapStyles, /(?:^|\s)aspect-ratio:\s*3\s*\/\s*2/);
+  assert.match(wrapStyles, /max-height:\s*1200px/);
+  assert.match(wrapStyles, /aspect-ratio:\s*1\s*\/\s*1/);
   assert.match(wrapStyles, /(?:^|\s)margin-inline:\s*auto/);
+  assert.doesNotMatch(styles, /#office-canvas\s*\{[^}]*min-width:\s*(?:1536px|150%)/);
   assert.match(styles, /body\s*\{[^}]*min-height:\s*100vh[^}]*overflow:\s*hidden/s);
   assert.match(styles, /html\s*\{[^}]*overflow:\s*hidden/s);
   assert.doesNotMatch(styles, /(?:^|\s)(?:height|min-height):\s*1024px\b/);
@@ -4442,6 +4481,115 @@ test('workflow office keeps a 1536px minimum and a centered 3:2 clipped scene', 
   assert.equal(OFFICE_WIDTH, 1536);
   assert.equal(OFFICE_HEIGHT, 1024);
   assert.equal(OFFICE_WIDTH / OFFICE_HEIGHT, 3 / 2);
+  assert.equal(OFFICE_WORKING_AREA_MIN_DISPLAY_WIDTH, 1024);
+  assert.equal(OFFICE_WORKING_AREA_SCALE, 1.5);
+  assert.deepEqual(OFFICE_WORKING_AREA_CROP, {
+    left: 256,
+    top: 0,
+    right: 1280,
+    bottom: 1024,
+    width: 1024,
+    height: 1024,
+  });
+  assert.equal(DOMAIN_PAD_CENTERS.length, 6);
+
+  for (const displayWidth of [1199, 1200]) {
+    const backingScale = 1.25;
+    const viewport = officeViewportFor(displayWidth, displayWidth, backingScale);
+    assert.deepEqual(viewport.content, {
+      left: 0,
+      top: 0,
+      width: displayWidth * backingScale,
+      height: displayWidth * backingScale,
+    });
+    assert.deepEqual(viewport.crop, OFFICE_WORKING_AREA_CROP);
+    assert.equal(
+      viewport.scale,
+      Math.max(
+        viewport.content.width / OFFICE_WIDTH,
+        viewport.content.height / OFFICE_HEIGHT,
+      ),
+      'cover uses one uniform scale',
+    );
+    assert.equal(viewport.scale, displayWidth * backingScale / 1024);
+    const renderedTopLeft = officeSourceToViewport(
+      viewport,
+      viewport.crop.left,
+      viewport.crop.top,
+    );
+    const renderedBottomRight = officeSourceToViewport(
+      viewport,
+      viewport.crop.right,
+      viewport.crop.bottom,
+    );
+    const rendered = {
+      left: renderedTopLeft.x,
+      top: renderedTopLeft.y,
+      right: renderedBottomRight.x,
+      bottom: renderedBottomRight.y,
+    };
+    assert.ok(rendered.left <= viewport.content.left);
+    assert.ok(rendered.top <= viewport.content.top);
+    assert.ok(
+      rendered.right >= viewport.content.left + viewport.content.width,
+    );
+    assert.ok(
+      rendered.bottom >= viewport.content.top + viewport.content.height,
+      'the rendered crop must fully cover the target without gaps',
+    );
+    for (const [x, y] of DOMAIN_PAD_CENTERS) {
+      assert.ok(
+        x - DOMAIN_AREA_RADIUS >= viewport.crop.left
+          && x + DOMAIN_AREA_RADIUS <= viewport.crop.right
+          && y - DOMAIN_AREA_RADIUS >= viewport.crop.top
+          && y + DOMAIN_AREA_RADIUS <= viewport.crop.bottom,
+        `domain area at ${x},${y} must be fully visible in the cover crop`,
+      );
+    }
+  }
+
+  for (const displayWidth of [1600, 1920, 2400]) {
+    const backingScale = 1.25;
+    const displayHeight = 1200;
+    const viewport = officeViewportFor(displayWidth, displayHeight, backingScale);
+    const expectedScale = Math.max(
+      displayWidth * backingScale / OFFICE_WIDTH,
+      displayHeight * backingScale / OFFICE_HEIGHT,
+    );
+    assert.equal(viewport.scale, expectedScale);
+    const renderedTopLeft = officeSourceToViewport(
+      viewport,
+      viewport.crop.left,
+      viewport.crop.top,
+    );
+    assert.ok(Math.abs(renderedTopLeft.x) < 1e-9);
+    assert.ok(Math.abs(renderedTopLeft.y) < 1e-9);
+    const renderedBottomRight = officeSourceToViewport(
+      viewport,
+      viewport.crop.right,
+      viewport.crop.bottom,
+    );
+    assert.ok(
+      Math.abs(renderedBottomRight.x - displayWidth * backingScale) < 1e-9,
+    );
+    assert.ok(
+      Math.abs(renderedBottomRight.y - displayHeight * backingScale) < 1e-9,
+    );
+    const sourcePoint = officeViewportToSource(viewport, 480, 640);
+    assert.deepEqual(
+      officeSourceToViewport(viewport, sourcePoint.x, sourcePoint.y),
+      { x: 480, y: 640 },
+    );
+    for (const [x, y] of DOMAIN_PAD_CENTERS) {
+      assert.ok(
+        x - DOMAIN_AREA_RADIUS >= viewport.crop.left
+          && x + DOMAIN_AREA_RADIUS <= viewport.crop.right
+          && y - DOMAIN_AREA_RADIUS >= viewport.crop.top
+          && y + DOMAIN_AREA_RADIUS <= viewport.crop.bottom,
+        `${displayWidth}px wide canvas must include the domain area at ${x},${y}`,
+      );
+    }
+  }
   assert.equal(OFFICE_OBJECT_BOUNDS.length, 0, 'floor logos must not obstruct routes');
 });
 
@@ -4452,22 +4600,38 @@ test('workflow office matches narrow and wide CSS canvas bounds at capped DPR', 
   for (const ratio of [1, 1.25, 2, 4]) {
     window.devicePixelRatio = ratio;
     for (const bounds of [
-      { width: 1536, height: 1024 },
-      { width: 1920, height: 1280 },
+      { width: 1199, height: 1199 },
+      { width: 1200, height: 1200 },
+      { width: 1600, height: 1200 },
+      { width: 1920, height: 1200 },
+      { width: 2400, height: 1200 },
     ]) {
       office.canvas.getBoundingClientRect = () => bounds;
       office.resize();
       const effectiveRatio = Math.min(ratio, 3);
       assert.equal(office.canvas.width, Math.round(bounds.width * effectiveRatio));
       assert.equal(office.canvas.height, Math.round(bounds.height * effectiveRatio));
+      const viewport = officeViewportFor(office.canvas.width, office.canvas.height);
+      assert.deepEqual(office.renderViewport, viewport);
       assert.deepEqual(transforms.at(-1), [
-        office.canvas.width / OFFICE_WIDTH,
+        viewport.scale,
         0,
         0,
-        office.canvas.height / OFFICE_HEIGHT,
-        0,
-        0,
+        viewport.scale,
+        viewport.x,
+        viewport.y,
       ]);
+      assert.equal(
+        transforms.at(-1)[0],
+        transforms.at(-1)[3],
+        'the 1536x1024 scene must use uniform scaling',
+      );
+      assert.deepEqual(viewport.content, {
+        left: 0,
+        top: 0,
+        width: office.canvas.width,
+        height: office.canvas.height,
+      });
       assert.equal(office.context.imageSmoothingEnabled, true);
       assert.equal(office.context.imageSmoothingQuality, 'high');
     }
@@ -4513,8 +4677,9 @@ test('workflow office loads and immediately draws the existing office background
   assert.equal(office.backgroundImage, image);
   assert.deepEqual(draws, [[image, 0, 0, 1536, 1024]]);
 
-  // A stale square asset must not silently stretch into the current scene.
-  image.naturalWidth = 1024;
+  // A square asset must not replace the established 3:2 background source.
+  image.naturalWidth = 1536;
+  image.naturalHeight = 1536;
   image.onload();
   assert.equal(office.backgroundImage, null);
   assert.equal(draws.length, 1);
@@ -4541,7 +4706,10 @@ test('workflow office loads critical assets first without animating the loading 
   };
   assert.deepEqual(
     requestedImages.map(({ src }) => src),
-    ['/robot-idle-sprites.png', '/office-background.png'],
+    [
+      ...ROBOT_SPRITE_ASSETS.map(({ asset }) => `/${asset}`),
+      '/office-background.png',
+    ],
   );
   assert.equal(animationFrames, 0, 'loading waits without a continuous RAF loop');
   assert.equal(office.loadingOverlay, null);
@@ -4993,6 +5161,18 @@ test('workflow office uses six open-zone anchors and activity-specific landing p
   assert.equal(activityKindForAgent({
     task: 'Run the validation suite',
   }), 'terminal');
+  for (const [kind, expected] of [
+    ['open', 'read'],
+    ['inspect', 'read'],
+    ['implement', 'edit'],
+    ['command', 'terminal'],
+    ['assess', 'review'],
+  ]) {
+    assert.equal(
+      activityKindForAgent({ activityHistory: [{ kind }] }),
+      expected,
+    );
+  }
 
   assert.deepEqual(DOMAIN_PAD_NAMES, [
     'Code', 'Research', 'Architecture', 'Infrastructure', 'Security', 'Business',
@@ -5178,14 +5358,14 @@ test('workflow office suppresses coordinator ground effects but preserves specia
   assert.match(agentDrawing, /if \(coordinator && spriteBounds\)/);
 });
 
-test('workflow office selects agents after fixed-size wide and narrow display scaling', () => {
+test('workflow office selects agents using the DPR-aware render transform', () => {
   const originalWindow = globalThis.window;
   const originalResizeObserver = globalThis.ResizeObserver;
   const originalRequestAnimationFrame = globalThis.requestAnimationFrame;
   const originalCancelAnimationFrame = globalThis.cancelAnimationFrame;
   let clickHandler;
   let selected = '';
-  let bounds = { left: 0, top: 80, width: 320, height: 213.333 };
+  let bounds = { left: 0, top: 80, width: 1199, height: 1199 };
   const context = {
     createLinearGradient: () => ({ addColorStop() {} }),
     createRadialGradient: () => ({ addColorStop() {} }),
@@ -5219,7 +5399,7 @@ test('workflow office selects agents after fixed-size wide and narrow display sc
   };
 
   globalThis.window = {
-    devicePixelRatio: 1,
+    devicePixelRatio: 1.25,
     matchMedia: () => ({ matches: true, addEventListener() {} }),
   };
   globalThis.ResizeObserver = class {
@@ -5235,7 +5415,7 @@ test('workflow office selects agents after fixed-size wide and narrow display sc
       },
     });
     office.backgroundImage = {};
-    office.robotSprite = { bounds: [], bodyBounds: [] };
+    populateRobotSpriteAssets(office);
     office.update([
       {
         agentId: 'worker-front',
@@ -5247,22 +5427,41 @@ test('workflow office selects agents after fixed-size wide and narrow display sc
       },
     ]);
     const record = office.agents.get('worker-front');
-    const expected = agentHitAreaFor(record.x, record.y, record.agent.role);
-    assert.deepEqual(office.hitAreas, [{ id: 'worker-front', ...expected }]);
 
     for (const nextBounds of [
-      { left: 0, top: 8, width: 320, height: 213.333 },
-      { left: 16, top: 8, width: 768, height: 512 },
-      { left: 192, top: 8, width: 1536, height: 1024 },
-      { left: 192, top: 8, width: 1920, height: 1280 },
+      { left: 0, top: 8, width: 1199, height: 1199 },
+      { left: 16, top: 8, width: 1200, height: 1200 },
+      { left: 24, top: 8, width: 1600, height: 1200 },
+      { left: 32, top: 8, width: 1920, height: 1200 },
+      { left: 48, top: 8, width: 2400, height: 1200 },
     ]) {
       bounds = nextBounds;
+      office.resize();
       selected = '';
+      const expected = agentHitAreaFor(record.x, record.y, record.agent.role);
+      assert.deepEqual(office.hitAreas, [{ id: 'worker-front', ...expected }]);
+      const viewport = office.renderViewport;
+      const rendered = officeSourceToViewport(
+        viewport,
+        expected.x + expected.width / 2,
+        expected.y + expected.height / 2,
+      );
+      const backingScaleX = office.canvas.width / bounds.width;
+      const backingScaleY = office.canvas.height / bounds.height;
       clickHandler({
-        clientX: bounds.left + (expected.x + expected.width / 2) * bounds.width / OFFICE_WIDTH,
-        clientY: bounds.top + (expected.y + expected.height / 2) * bounds.height / OFFICE_HEIGHT,
+        clientX: bounds.left + rendered.x / backingScaleX,
+        clientY: bounds.top + rendered.y / backingScaleY,
       });
       assert.equal(selected, 'worker-front');
+      const source = officeViewportToSource(viewport, rendered.x, rendered.y);
+      assert.ok(Math.abs(source.x - expected.x - expected.width / 2) < 1e-9);
+      assert.ok(Math.abs(source.y - expected.y - expected.height / 2) < 1e-9);
+      selected = '';
+      clickHandler({
+        clientX: bounds.left + bounds.width / 2,
+        clientY: bounds.top + 1,
+      });
+      assert.equal(selected, '', 'canvas-edge clicks must use the cropped logical scene');
     }
   } finally {
     if (originalWindow === undefined) delete globalThis.window;

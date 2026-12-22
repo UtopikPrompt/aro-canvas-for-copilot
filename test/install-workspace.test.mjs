@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import {
+  cp,
   mkdtemp,
   mkdir,
   readFile,
@@ -53,4 +54,91 @@ test("workspace installer replaces stale canvas files with the plugin source", a
     "current\n",
   );
   assert.deepEqual(await readdir(path.join(workspace, ".task-temp")), []);
+});
+
+test("workspace installer leaves an already-current running canvas directory untouched", async (t) => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "aro-workspace-install-noop-"));
+  t.after(() => rm(workspace, { recursive: true, force: true }));
+
+  const source = path.join(
+    workspace,
+    "com.github.copilot",
+    "extensions",
+    "aro-agent-monitor",
+  );
+  const destination = path.join(
+    workspace,
+    ".github",
+    "extensions",
+    "aro-agent-monitor",
+  );
+  await mkdir(path.join(source, "assets"), { recursive: true });
+  await mkdir(destination, { recursive: true });
+  const declaration = JSON.stringify({
+    version: 1,
+    initialization: "module",
+    canvases: [{ id: "aro-agent-monitor" }],
+  });
+  await writeFile(path.join(source, "extension.json"), declaration);
+  await writeFile(path.join(source, "extension.mjs"), "export {};\n");
+  await writeFile(path.join(source, "assets", "current.txt"), "current\n");
+  await cp(source, destination, { recursive: true });
+
+  await installWorkspaceCanvas({ workspaceRoot: workspace });
+
+  assert.equal(
+    await readFile(path.join(destination, "extension.mjs"), "utf8"),
+    "export {};\n",
+  );
+  await assert.rejects(
+    () => readdir(path.join(workspace, ".task-temp")),
+    (error) => error?.code === "ENOENT",
+  );
+});
+
+test("workspace installer rejects a concurrent stale-canvas installation", async (t) => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "aro-workspace-install-lock-"));
+  t.after(() => rm(workspace, { recursive: true, force: true }));
+
+  const source = path.join(
+    workspace,
+    "com.github.copilot",
+    "extensions",
+    "aro-agent-monitor",
+  );
+  const destination = path.join(
+    workspace,
+    ".github",
+    "extensions",
+    "aro-agent-monitor",
+  );
+  await mkdir(path.join(source, "assets"), { recursive: true });
+  await mkdir(destination, { recursive: true });
+  await writeFile(
+    path.join(source, "extension.json"),
+    JSON.stringify({
+      version: 1,
+      initialization: "module",
+      canvases: [{ id: "aro-agent-monitor" }],
+    }),
+  );
+  await writeFile(path.join(source, "extension.mjs"), "export {};\n");
+  await writeFile(path.join(destination, "extension.mjs"), "stale\n");
+
+  const results = await Promise.allSettled([
+    installWorkspaceCanvas({ workspaceRoot: workspace }),
+    installWorkspaceCanvas({ workspaceRoot: workspace }),
+  ]);
+
+  assert.equal(
+    results.filter((result) => result.status === "fulfilled").length,
+    1,
+  );
+  assert.equal(
+    results.filter((result) =>
+      result.status === "rejected" &&
+      result.reason?.message?.includes("Another workspace canvas installation")
+    ).length,
+    1,
+  );
 });

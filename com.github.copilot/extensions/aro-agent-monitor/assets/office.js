@@ -1,6 +1,71 @@
 const STATUSES = new Set(['running', 'idle', 'completed', 'failed', 'cancelled']);
 export const OFFICE_WIDTH = 1536;
 export const OFFICE_HEIGHT = 1024;
+export const OFFICE_WORKING_AREA_MIN_DISPLAY_WIDTH = 1024;
+export const OFFICE_WORKING_AREA_SCALE =
+  OFFICE_WIDTH / OFFICE_WORKING_AREA_MIN_DISPLAY_WIDTH;
+const OFFICE_WORKING_AREA_CROP_WIDTH = OFFICE_WORKING_AREA_MIN_DISPLAY_WIDTH;
+const OFFICE_WORKING_AREA_CROP_HEIGHT = OFFICE_WORKING_AREA_CROP_WIDTH;
+export const OFFICE_WORKING_AREA_CROP = Object.freeze({
+  left: (OFFICE_WIDTH - OFFICE_WORKING_AREA_CROP_WIDTH) / 2,
+  top: (OFFICE_HEIGHT - OFFICE_WORKING_AREA_CROP_HEIGHT) / 2,
+  right: (OFFICE_WIDTH + OFFICE_WORKING_AREA_CROP_WIDTH) / 2,
+  bottom: (OFFICE_HEIGHT + OFFICE_WORKING_AREA_CROP_HEIGHT) / 2,
+  width: OFFICE_WORKING_AREA_CROP_WIDTH,
+  height: OFFICE_WORKING_AREA_CROP_HEIGHT,
+});
+export function officeViewportFor(
+  viewportWidth,
+  viewportHeight,
+  backingScale = 1,
+) {
+  const width = Math.max(1, Number(viewportWidth) || 1);
+  const height = Math.max(1, Number(viewportHeight) || 1);
+  const pixelScale = Math.max(1e-12, Number(backingScale) || 1);
+  const content = Object.freeze({
+    left: 0,
+    top: 0,
+    width: width * pixelScale,
+    height: height * pixelScale,
+  });
+  const scale = Math.max(
+    content.width / OFFICE_WIDTH,
+    content.height / OFFICE_HEIGHT,
+  );
+  const x = content.left + (content.width - OFFICE_WIDTH * scale) / 2;
+  const y = content.top + (content.height - OFFICE_HEIGHT * scale) / 2;
+  const cropWidth = Math.min(OFFICE_WIDTH, content.width / scale);
+  const cropHeight = Math.min(OFFICE_HEIGHT, content.height / scale);
+  const crop = Object.freeze({
+    left: (OFFICE_WIDTH - cropWidth) / 2,
+    top: (OFFICE_HEIGHT - cropHeight) / 2,
+    right: (OFFICE_WIDTH + cropWidth) / 2,
+    bottom: (OFFICE_HEIGHT + cropHeight) / 2,
+    width: cropWidth,
+    height: cropHeight,
+  });
+  return Object.freeze({
+    scale,
+    x,
+    y,
+    content,
+    crop,
+  });
+}
+
+export function officeSourceToViewport(viewport, sourceX, sourceY) {
+  return Object.freeze({
+    x: sourceX * viewport.scale + viewport.x,
+    y: sourceY * viewport.scale + viewport.y,
+  });
+}
+
+export function officeViewportToSource(viewport, viewportX, viewportY) {
+  return Object.freeze({
+    x: (viewportX - viewport.x) / viewport.scale,
+    y: (viewportY - viewport.y) / viewport.scale,
+  });
+}
 export const IDLE_RETENTION_MS = 30_000;
 
 export const STATUS_PRESENTATION = Object.freeze({
@@ -88,7 +153,7 @@ export const DOMAIN_WORK_SPOTS = Object.freeze(
     })),
 );
 
-export const COORDINATOR_STAND_POSITION = Object.freeze({ x: OFFICE_WIDTH / 2, y: 450, slot: 0 });
+export const COORDINATOR_STAND_POSITION = Object.freeze({ x: OFFICE_WIDTH / 2, y: 425, slot: 0 });
 export const DISPATCH_INTERACTION_POINT = Object.freeze({ x: OFFICE_WIDTH / 2, y: 552 });
 export const PERIPHERAL_DIAGNOSTIC_POINTS = Object.freeze([
   Object.freeze({ id: 'north-west-server', x: 118, y: 198 }),
@@ -260,16 +325,16 @@ export const ROBOT_SPRITE_ASSETS = Object.freeze([
 ]);
 export const TOOL_MOVEMENT_COOLDOWN_MS = 900;
 
-const ROBOT_FALLBACK_BOUNDS = Object.freeze({
+const ROBOT_SPRITE_BODY_BOUNDS = Object.freeze({
   walking: Object.freeze({ x: 64, y: 16, width: 632, height: 992 }),
   action: Object.freeze({ x: 152, y: 164, width: 456, height: 692 }),
   idle: Object.freeze({ x: 160, y: 164, width: 424, height: 692 }),
 });
 
-function robotFallbackBoundsFor(specification) {
+function robotSpriteBodyBoundsFor(specification) {
   const asset = String(specification?.asset || '').toLowerCase();
   const bounds = asset.includes('walking-')
-    ? ROBOT_FALLBACK_BOUNDS.walking
+    ? ROBOT_SPRITE_BODY_BOUNDS.walking
     : asset.includes('idle')
       || asset.includes('attention')
       || asset.includes('completed')
@@ -277,8 +342,8 @@ function robotFallbackBoundsFor(specification) {
       || asset.includes('materialize')
       || asset.includes('dematerialize')
       || asset.includes('recover')
-      ? ROBOT_FALLBACK_BOUNDS.idle
-      : ROBOT_FALLBACK_BOUNDS.action;
+      ? ROBOT_SPRITE_BODY_BOUNDS.idle
+      : ROBOT_SPRITE_BODY_BOUNDS.action;
   return Array.from(
     { length: ROBOT_ROW_COUNT * Math.max(1, Number(specification?.columns) || 1) },
     () => Object.freeze({ ...bounds }),
@@ -318,6 +383,7 @@ const ROBOT_STATUS_FRAMES = Object.freeze({
   WALKING_WEST: Object.freeze([32, 33, 34, 35, 36, 37, 38, 39]),
 });
 export const ROBOT_ACTION_FRAMES = Object.freeze({
+  'task-executing': 4,
   attention: 70,
   search: 40,
   read: 46,
@@ -330,6 +396,7 @@ export const ROBOT_ACTION_FRAMES = Object.freeze({
   assess: 64,
 });
 export const ROBOT_ACTION_FRAME_SEQUENCES = Object.freeze({
+  'task-executing': Object.freeze([4, 5, 6, 7]),
   attention: Object.freeze([70, 71, 72, 73]),
   search: Object.freeze([40, 41, 42, 43, 44, 45]),
   read: Object.freeze([46, 47, 48, 49, 50, 51]),
@@ -440,9 +507,6 @@ export function robotFrameFor(
       Math.floor(elapsed / ROBOT_ACTION_FRAME_STEP_MS) % actionSequence.length
     ];
   }
-  if (isCoordinatorCharacter(role, agentId)
-    && (status === 'running' || status === CHARACTER_RENDER_MODE.TASK_EXECUTING)
-    && !actionSequence) return 0;
   if (reducedMotion) {
     if (status === 'cancelled') return 89;
     if (status === 'running' || status === CHARACTER_RENDER_MODE.TASK_EXECUTING) return 4;
@@ -577,7 +641,9 @@ export function agentPresenceAt(presence, now = 0, reducedMotion = false) {
     : AGENT_PRESENCE_DURATION_MS;
   const elapsed = Math.max(0, Number(now) - Number(presence.startedAt || 0));
   const linear = duration === 0 ? 1 : Math.min(1, elapsed / duration);
-  const eased = easeAgentPresence(linear);
+  const complete = linear >= 1 - 1e-12;
+  const boundedLinear = complete ? 1 : linear;
+  const eased = easeAgentPresence(boundedLinear);
   const from = Math.min(1, Math.max(0, Number(presence.from) || 0));
   const to = Math.min(1, Math.max(0, Number(presence.to) || 0));
   const progress = from + (to - from) * eased;
@@ -589,7 +655,7 @@ export function agentPresenceAt(presence, now = 0, reducedMotion = false) {
     scanDirection: presence.to <= presence.from ? 'out' : 'in',
     offsetY: AGENT_PRESENCE_OFFSET_PX * (1 - progress),
     scale: AGENT_PRESENCE_MIN_SCALE + (1 - AGENT_PRESENCE_MIN_SCALE) * progress,
-    complete: linear >= 1,
+    complete,
   });
 }
 
@@ -707,7 +773,7 @@ export function toolStationTargetFor(agent, homeTarget) {
   });
 }
 
-export function characterRenderAnchorFor(role, x, y, renderScale = 1) {
+export function characterFeetAnchorFor(role, x, y, renderScale = 1) {
   const offset = characterRoleConfigFor(role).renderOffset;
   return Object.freeze({
     x: x + offset.x * renderScale,
@@ -1102,13 +1168,23 @@ function activityTargetFor(role, activity, slot = 0) {
 export function activityKindForAgent(agent) {
   const history = Array.isArray(agent?.activityHistory) ? agent.activityHistory : [];
   const latestKind = String(history.at(-1)?.kind || '').toLowerCase();
-  if (latestKind === 'open') return 'read';
+  if (['open', 'inspect'].includes(latestKind)) return 'read';
+  if (latestKind === 'implement') return 'edit';
+  if (latestKind === 'command') return 'terminal';
+  if (latestKind === 'assess') return 'review';
   if (['search', 'read', 'edit', 'terminal', 'review', 'attention'].includes(latestKind)) {
     return latestKind;
   }
   if (['idle', 'complete', 'completed', 'error', 'cancelled'].includes(latestKind)) return '';
   if (['idle', 'completed', 'failed', 'cancelled'].includes(agent?.status)) return '';
   const value = `${agent?.task || ''} ${agent?.detail || ''}`.toLowerCase();
+  if (
+    characterRoleForAgent(agent) === 'coordinator'
+    && (
+      ['agent', 'dispatch', 'delegate', 'route', 'routing', 'management'].includes(latestKind)
+      || /\b(dispatch|delegate|route|routing|manage|management)\w*\b/.test(value)
+    )
+  ) return 'task-executing';
   if (/\b(review|evaluate|assess|audit|verify|judge)\w*\b/.test(value)) return 'review';
   if (/\b(search|find|lookup|inspect)\w*\b/.test(value)) return 'search';
   if (/\b(read|review|open|view|document)\w*\b/.test(value)) return 'read';
@@ -2332,6 +2408,7 @@ export class WorkflowOffice {
     this.expiryTimer = 0;
     this.hitAreas = [];
     this.bubbleAreas = [];
+    this.renderViewport = null;
     this.robotSprite = null;
     this.robotSpriteAssets = new Map();
     this.robotSpritePromises = new Map();
@@ -2623,17 +2700,19 @@ export class WorkflowOffice {
     const ratio = Math.min(window.devicePixelRatio || 1, 3);
     const bounds = this.canvas.getBoundingClientRect();
     const cssWidth = bounds.width || OFFICE_WIDTH;
-    const cssHeight = bounds.height || cssWidth * OFFICE_HEIGHT / OFFICE_WIDTH;
+    const cssHeight = bounds.height || cssWidth;
     // Viewport sizing never changes the scene's logical coordinates.
     this.canvas.width = Math.max(1, Math.round(cssWidth * ratio));
     this.canvas.height = Math.max(1, Math.round(cssHeight * ratio));
+    const viewport = officeViewportFor(this.canvas.width, this.canvas.height);
+    this.renderViewport = viewport;
     this.context.setTransform(
-      this.canvas.width / OFFICE_WIDTH,
+      viewport.scale,
       0,
       0,
-      this.canvas.height / OFFICE_HEIGHT,
-      0,
-      0,
+      viewport.scale,
+      viewport.x,
+      viewport.y,
     );
     this.context.imageSmoothingEnabled = true;
     this.context.imageSmoothingQuality = 'high';
@@ -2642,17 +2721,30 @@ export class WorkflowOffice {
 
   draw(now) {
     if (!this.context) return;
+    this.#pruneFinishedPresences(now);
     const assetsReady = this.#assetsReady();
     this.#syncLoadingState(assetsReady);
     const context = this.context;
+    const viewport = this.renderViewport;
+    if (!viewport) return;
     context.save();
+    context.setTransform(1, 0, 0, 1, 0, 0);
+    context.clearRect?.(0, 0, this.canvas.width, this.canvas.height);
+    context.beginPath?.();
+    context.rect?.(
+      viewport.content.left,
+      viewport.content.top,
+      viewport.content.width,
+      viewport.content.height,
+    );
+    context.clip?.();
     context.setTransform(
-      this.canvas.width / OFFICE_WIDTH,
+      viewport.scale,
       0,
       0,
-      this.canvas.height / OFFICE_HEIGHT,
-      0,
-      0,
+      viewport.scale,
+      viewport.x,
+      viewport.y,
     );
     this.#drawScene(now);
     this.hitAreas = [];
@@ -2661,7 +2753,6 @@ export class WorkflowOffice {
       context.restore();
       return;
     }
-    this.#pruneFinishedPresences(now);
     this.#drawActivityInteractions(now);
     const records = [...this.agents.values()];
     const depthRecords = depthSortedAgents(records);
@@ -2910,41 +3001,6 @@ export class WorkflowOffice {
       );
       context.restore();
     }
-    const coordinator = records.find(
-      ({ agent }) => characterRoleForAgent(agent) === 'coordinator',
-    );
-    if (!coordinator) return;
-    for (const record of records) {
-      if (
-        characterRoleForAgent(record.agent) === 'coordinator'
-        || record.agent.stage !== 'dispatch'
-      ) continue;
-      const opacity = agentConnectorOpacity(
-        coordinator,
-        record,
-        now,
-        this.reducedMotion,
-      );
-      if (opacity <= 0) continue;
-      context.save();
-      context.globalAlpha = opacity;
-      context.setLineDash([3, 9]);
-      context.lineDashOffset = this.reducedMotion ? 0 : -now / 55;
-      const interactionTarget = record.movement?.target ?? record.target;
-      line(
-        context,
-        [[coordinator.x, coordinator.y - 20], [interactionTarget.x, interactionTarget.y - 20]],
-        '#8de8df',
-        1.5,
-      );
-      if (!this.reducedMotion) this.#drawConnectorPulse(
-        { x: coordinator.x, y: coordinator.y - 20 },
-        { x: interactionTarget.x, y: interactionTarget.y - 20 },
-        now,
-        '#c7fff9',
-      );
-      context.restore();
-    }
   }
 
   #drawConnectorPulse(start, end, now, color) {
@@ -3161,7 +3217,7 @@ export class WorkflowOffice {
     );
     const spriteBounds = typeof drawnSprite === 'object'
       ? drawnSprite
-      : this.#drawProceduralRobot(x, y, bob, presentation, renderScale, coordinator);
+      : null;
     if (coordinator && spriteBounds) {
       this.#drawCoordinatorHologram(
         x,
@@ -3384,30 +3440,6 @@ export class WorkflowOffice {
     context.restore();
   }
 
-  #drawProceduralRobot(x, y, bob, presentation, scale, coordinator = false) {
-    const context = this.context;
-    context.save();
-    context.translate(x, y);
-    context.scale(scale, scale);
-    context.shadowColor = coordinator ? '#65fff0' : presentation.color;
-    context.shadowBlur = coordinator ? 14 : 0;
-    rect(context, -11, -35 + bob, 22, 21, '#a8d9dc', 6);
-    rect(context, -7, -29 + bob, 14, 8, '#102630', 3);
-    rect(context, -5, -27 + bob, 4, 3, presentation.color, 1);
-    rect(context, 1, -27 + bob, 4, 3, presentation.color, 1);
-    line(context, [[0, -36 + bob], [0, -44 + bob]], '#6fd9d1', 2);
-    rect(context, -2, -47 + bob, 4, 4, presentation.color, 2);
-    line(context, [[-10, -13], [-22, 1], [-31, -5]], '#83bdc5', 5);
-    line(context, [[10, -13], [22, 1], [31, -6]], '#83bdc5', 5);
-    context.restore();
-    return {
-      left: x - 31 * scale,
-      top: y - 47 * scale + bob * scale,
-      right: x + 31 * scale,
-      bottom: y + 14 * scale,
-    };
-  }
-
   #drawRobotSprite(
     record,
     x,
@@ -3436,23 +3468,21 @@ export class WorkflowOffice {
     const row = robotRoleRowFor(role);
     const context = this.context;
     const coordinator = role === 'coordinator';
-    const anchor = characterRenderAnchorFor(
+    const anchor = characterFeetAnchorFor(
       role,
       x,
       y,
       perspectiveScale,
     );
-    const spriteBottom = anchor.y + 14 * perspectiveScale;
     const cell = robotCellGeometryFor(role, frame);
     const cellLeft = cell.left;
     const cellTop = cell.top;
-    const sprite = this.robotSpriteAssets.get(cell.asset)
-      || this.robotSprite?.assets?.get(cell.asset);
+    const sprite = this.robotSpriteAssets.get(cell.asset);
     if (!sprite) {
       this.#loadRobotSpriteAsset(cell.asset);
       return false;
     }
-    const columnCount = sprite.columns || ROBOT_FRAME_COUNT;
+    const columnCount = sprite.columns;
     const visible = sprite.bounds[row * columnCount + cell.column];
     const body = sprite.bodyBounds[row * columnCount + cell.column];
     if (!visible || !body) return false;
@@ -3460,7 +3490,7 @@ export class WorkflowOffice {
       visible,
       body,
       anchor.x,
-      spriteBottom + bob * perspectiveScale,
+      anchor.y + bob * perspectiveScale,
       ROBOT_BODY_DESTINATION_HEIGHT,
       ROBOT_BODY_SOURCE_HEIGHT,
       perspectiveScale,
@@ -3544,7 +3574,9 @@ export class WorkflowOffice {
   }
 
   #loadRobotSprite() {
-    this.#loadRobotSpriteAsset('robot-idle-sprites.png').finally(() => {
+    Promise.all(
+      ROBOT_SPRITE_ASSETS.map(({ asset }) => this.#loadRobotSpriteAsset(asset)),
+    ).finally(() => {
       this.robotSpriteSettled = true;
       this.robotSprite ||= { assets: this.robotSpriteAssets };
       this.#assetsDidSettle();
@@ -3572,7 +3604,7 @@ export class WorkflowOffice {
         if (settled) return;
         settled = true;
         if (loaded) {
-          const bounds = robotFallbackBoundsFor(specification);
+          const bounds = robotSpriteBodyBoundsFor(specification);
           this.robotSpriteAssets.set(asset, {
             image,
             imageData: null,
@@ -3641,8 +3673,25 @@ export class WorkflowOffice {
 
   #handleClick(event) {
     const bounds = this.canvas.getBoundingClientRect();
-    const x = (event.clientX - bounds.left) * OFFICE_WIDTH / bounds.width;
-    const y = (event.clientY - bounds.top) * OFFICE_HEIGHT / bounds.height;
+    const viewport = this.renderViewport;
+    if (!viewport || !bounds.width || !bounds.height) return;
+    const localX = event.clientX - bounds.left;
+    const localY = event.clientY - bounds.top;
+    const viewportPoint = {
+      x: localX * viewport.content.width / bounds.width,
+      y: localY * viewport.content.height / bounds.height,
+    };
+    if (
+      viewportPoint.x < viewport.content.left
+      || viewportPoint.x > viewport.content.left + viewport.content.width
+      || viewportPoint.y < viewport.content.top
+      || viewportPoint.y > viewport.content.top + viewport.content.height
+    ) return;
+    const { x, y } = officeViewportToSource(
+      viewport,
+      viewportPoint.x,
+      viewportPoint.y,
+    );
     const area = [...this.hitAreas].reverse().find(
       (item) =>
         x >= item.x && x <= item.x + item.width && y >= item.y && y <= item.y + item.height,

@@ -25,7 +25,7 @@ html {
 main {
   width: 100%;
   margin: 0 auto;
-  padding: clamp(1rem, 3vw, 2rem);
+  padding: 0 clamp(1rem, 3vw, 2rem);
 }
 
 .section-heading,
@@ -34,6 +34,7 @@ main {
   align-items: center;
   justify-content: space-between;
   gap: 1rem;
+  padding: 1rem 0 0 0;
 }
 
 h2,
@@ -69,8 +70,8 @@ h2 {
   overflow: hidden;
   margin-inline: calc(0px - clamp(1rem, 3vw, 2rem));
   /* margin-block: 1.25rem; */
-  border: 1px solid #315d67;
-  border-radius: 0.85rem;
+  border: 0;
+  border-radius: 0;
   background:
     radial-gradient(circle at 50% 0%, #1d3943 0%, transparent 42%),
     #07111a;
@@ -107,7 +108,8 @@ h2 {
   overflow: hidden;
   width: 100%;
   height: auto;
-  aspect-ratio: 3 / 2;
+  max-height: 1200px;
+  aspect-ratio: 1 / 1;
   margin-inline: auto;
   background: #15202c;
 }
@@ -118,9 +120,7 @@ h2 {
   top: 50%;
   display: block;
   width: 100%;
-  min-width: 1536px;
-  height: auto;
-  aspect-ratio: 3 / 2;
+  height: 100%;
   transform: translate(-50%, -50%);
   cursor: pointer;
 }

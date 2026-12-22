@@ -216,6 +216,7 @@ test('debug configurations install the real canvas and keep the simulator separa
   assert.equal(preview.preLaunchTask, undefined);
   assert.equal(install.type, 'npm');
   assert.equal(install.script, 'install-workspace');
+  assert.equal(install.inAgents, undefined);
   assert.equal(preview.autoAttachChildProcesses, false);
   assert.equal(preview.runtimeExecutable, undefined);
   assert.equal(preview.env.ARO_PREVIEW_PORT, '4173');

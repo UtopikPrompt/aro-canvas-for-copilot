@@ -5,8 +5,7 @@
       "label": "Aro: Install Workspace Canvas",
       "type": "npm",
       "script": "install-workspace",
-      "problemMatcher": [],
-      "inAgents": true
+      "problemMatcher": []
     },
     {
       "label": "Aro: Preview",
