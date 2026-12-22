@@ -192,16 +192,30 @@ test('strict preview command reports a port conflict without selecting another p
   }
 });
 
-test('F5 preview is configured to require its deterministic port', async () => {
+test('debug configurations install the real canvas and keep the simulator separate', async () => {
   const launch = JSON.parse(await readFile(
     new URL('../.vscode/launch.json', import.meta.url),
     'utf8',
   ));
+  const tasks = JSON.parse(await readFile(
+    new URL('../.vscode/tasks.json', import.meta.url),
+    'utf8',
+  ));
   const preview = launch.configurations.find(
-    (configuration) => configuration.name === 'Aro: F5 preview',
+    (configuration) => configuration.name === 'Aro: UI simulator',
+  );
+  const installer = launch.configurations.find(
+    (configuration) => configuration.name === 'Aro: Install canvas',
+  );
+  const install = tasks.tasks.find(
+    (task) => task.label === 'Aro: Install Workspace Canvas',
   );
 
+  assert.equal(installer.program, '${workspaceFolder}/scripts/install-workspace.mjs');
   assert.equal(preview.program, '${workspaceFolder}/scripts/preview.mjs');
+  assert.equal(preview.preLaunchTask, undefined);
+  assert.equal(install.type, 'npm');
+  assert.equal(install.script, 'install-workspace');
   assert.equal(preview.autoAttachChildProcesses, false);
   assert.equal(preview.runtimeExecutable, undefined);
   assert.equal(preview.env.ARO_PREVIEW_PORT, '4173');

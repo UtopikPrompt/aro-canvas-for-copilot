@@ -2,7 +2,16 @@
   "version": "0.2.0",
   "configurations": [
     {
-      "name": "Aro: F5 preview",
+      "name": "Aro: Install canvas",
+      "type": "pwa-node",
+      "request": "launch",
+      "cwd": "${workspaceFolder}",
+      "program": "${workspaceFolder}/scripts/install-workspace.mjs",
+      "console": "integratedTerminal",
+      "skipFiles": ["<node_internals>/**"]
+    },
+    {
+      "name": "Aro: UI simulator",
       "type": "pwa-node",
       "request": "launch",
       "cwd": "${workspaceFolder}",

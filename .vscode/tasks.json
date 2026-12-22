@@ -2,6 +2,13 @@
   "version": "2.0.0",
   "tasks": [
     {
+      "label": "Aro: Install Workspace Canvas",
+      "type": "npm",
+      "script": "install-workspace",
+      "problemMatcher": [],
+      "inAgents": true
+    },
+    {
       "label": "Aro: Preview",
       "type": "npm",
       "script": "preview",

@@ -1,0 +1,816 @@
+{
+  "version": 2,
+  "geometry": {
+    "cellWidth": 768,
+    "cellHeight": 1024,
+    "roleRows": 3
+  },
+  "sources": [
+    {
+      "id": "idle",
+      "file": "robot-idle-sprites.png",
+      "sha256": "b7f870126dd0288dfea5c720dc6efb64002a08f893d1331e877de68e6d914e2a",
+      "mode": "RGBA",
+      "width": 3072,
+      "height": 3072,
+      "columns": 4
+    },
+    {
+      "id": "task",
+      "file": "robot-task-executing-sprites.png",
+      "sha256": "0eae0680ea81e4b1201e54ffa6e8cf78c72d414ab03aa7325b2e04c176d557d6",
+      "mode": "RGBA",
+      "width": 3072,
+      "height": 3072,
+      "columns": 4
+    },
+    {
+      "id": "north",
+      "file": "robot-walking-north-sprites.png",
+      "sha256": "061fdb00d7f1bf03f1ad40cc2a5bd2b7ec8c7de9106a0b98be0dcfa68401b65e",
+      "mode": "RGBA",
+      "width": 6144,
+      "height": 3072,
+      "columns": 8
+    },
+    {
+      "id": "south",
+      "file": "robot-walking-south-sprites.png",
+      "sha256": "6333f38259e70b5aa7f515d241d9b354820ba1806db49770fa7a2da8212b7682",
+      "mode": "RGBA",
+      "width": 6144,
+      "height": 3072,
+      "columns": 8
+    },
+    {
+      "id": "east",
+      "file": "robot-walking-east-sprites.png",
+      "sha256": "994fcda4cdcc57959a8b3171ea394c3394173fc9216022a4d8c2fc547a0f1b7b",
+      "mode": "RGBA",
+      "width": 6144,
+      "height": 3072,
+      "columns": 8
+    },
+    {
+      "id": "west",
+      "file": "robot-walking-west-sprites.png",
+      "sha256": "4b6c077ab56143b0fad4bf5139f18482d288d98c3888c39fb8d00f43e61c60ac",
+      "mode": "RGBA",
+      "width": 6144,
+      "height": 3072,
+      "columns": 8
+    }
+  ],
+  "outputs": [
+    {
+      "asset": "robot-idle-sprites.png",
+      "source": "idle",
+      "columns": 4,
+      "frames": [
+        {
+          "column": 0,
+          "alphaNumerator": 1,
+          "alphaDenominator": 1
+        },
+        {
+          "column": 1,
+          "alphaNumerator": 1,
+          "alphaDenominator": 1
+        },
+        {
+          "column": 2,
+          "alphaNumerator": 1,
+          "alphaDenominator": 1
+        },
+        {
+          "column": 3,
+          "alphaNumerator": 1,
+          "alphaDenominator": 1
+        }
+      ],
+      "pngSha256": "b7f870126dd0288dfea5c720dc6efb64002a08f893d1331e877de68e6d914e2a",
+      "rawRgbaSha256": "72fa5e3d4edda645cb1ccb863c571bdf83f3e1bd02bbd917ddc050ab7f68415f",
+      "byteLength": 4418348
+    },
+    {
+      "asset": "robot-task-executing-sprites.png",
+      "source": "task",
+      "columns": 4,
+      "frames": [
+        {
+          "column": 0,
+          "alphaNumerator": 1,
+          "alphaDenominator": 1
+        },
+        {
+          "column": 1,
+          "alphaNumerator": 1,
+          "alphaDenominator": 1
+        },
+        {
+          "column": 2,
+          "alphaNumerator": 1,
+          "alphaDenominator": 1
+        },
+        {
+          "column": 3,
+          "alphaNumerator": 1,
+          "alphaDenominator": 1
+        }
+      ],
+      "pngSha256": "0eae0680ea81e4b1201e54ffa6e8cf78c72d414ab03aa7325b2e04c176d557d6",
+      "rawRgbaSha256": "cad2f82c45057fe2329b68012ce63f0313c87d50efd5ef1a636d1fa647cb2353",
+      "byteLength": 4312370
+    },
+    {
+      "asset": "robot-walking-north-sprites.png",
+      "source": "north",
+      "columns": 8,
+      "frames": [
+        {
+          "column": 0,
+          "alphaNumerator": 1,
+          "alphaDenominator": 1
+        },
+        {
+          "column": 1,
+          "alphaNumerator": 1,
+          "alphaDenominator": 1
+        },
+        {
+          "column": 2,
+          "alphaNumerator": 1,
+          "alphaDenominator": 1
+        },
+        {
+          "column": 3,
+          "alphaNumerator": 1,
+          "alphaDenominator": 1
+        },
+        {
+          "column": 4,
+          "alphaNumerator": 1,
+          "alphaDenominator": 1
+        },
+        {
+          "column": 5,
+          "alphaNumerator": 1,
+          "alphaDenominator": 1
+        },
+        {
+          "column": 6,
+          "alphaNumerator": 1,
+          "alphaDenominator": 1
+        },
+        {
+          "column": 7,
+          "alphaNumerator": 1,
+          "alphaDenominator": 1
+        }
+      ],
+      "pngSha256": "061fdb00d7f1bf03f1ad40cc2a5bd2b7ec8c7de9106a0b98be0dcfa68401b65e",
+      "rawRgbaSha256": "c4a03ac059e99444be473487c38eb237c8148b26d3a0020bd385706f07c3cd02",
+      "byteLength": 2748361
+    },
+    {
+      "asset": "robot-walking-south-sprites.png",
+      "source": "south",
+      "columns": 8,
+      "frames": [
+        {
+          "column": 0,
+          "alphaNumerator": 1,
+          "alphaDenominator": 1
+        },
+        {
+          "column": 1,
+          "alphaNumerator": 1,
+          "alphaDenominator": 1
+        },
+        {
+          "column": 2,
+          "alphaNumerator": 1,
+          "alphaDenominator": 1
+        },
+        {
+          "column": 3,
+          "alphaNumerator": 1,
+          "alphaDenominator": 1
+        },
+        {
+          "column": 4,
+          "alphaNumerator": 1,
+          "alphaDenominator": 1
+        },
+        {
+          "column": 5,
+          "alphaNumerator": 1,
+          "alphaDenominator": 1
+        },
+        {
+          "column": 6,
+          "alphaNumerator": 1,
+          "alphaDenominator": 1
+        },
+        {
+          "column": 7,
+          "alphaNumerator": 1,
+          "alphaDenominator": 1
+        }
+      ],
+      "pngSha256": "6333f38259e70b5aa7f515d241d9b354820ba1806db49770fa7a2da8212b7682",
+      "rawRgbaSha256": "1b5b507fe9846dbd6ebef9d20f616e40f818608f390c08c038542d29199c59a7",
+      "byteLength": 18748142
+    },
+    {
+      "asset": "robot-walking-east-sprites.png",
+      "source": "east",
+      "columns": 8,
+      "frames": [
+        {
+          "column": 0,
+          "alphaNumerator": 1,
+          "alphaDenominator": 1
+        },
+        {
+          "column": 1,
+          "alphaNumerator": 1,
+          "alphaDenominator": 1
+        },
+        {
+          "column": 2,
+          "alphaNumerator": 1,
+          "alphaDenominator": 1
+        },
+        {
+          "column": 3,
+          "alphaNumerator": 1,
+          "alphaDenominator": 1
+        },
+        {
+          "column": 4,
+          "alphaNumerator": 1,
+          "alphaDenominator": 1
+        },
+        {
+          "column": 5,
+          "alphaNumerator": 1,
+          "alphaDenominator": 1
+        },
+        {
+          "column": 6,
+          "alphaNumerator": 1,
+          "alphaDenominator": 1
+        },
+        {
+          "column": 7,
+          "alphaNumerator": 1,
+          "alphaDenominator": 1
+        }
+      ],
+      "pngSha256": "994fcda4cdcc57959a8b3171ea394c3394173fc9216022a4d8c2fc547a0f1b7b",
+      "rawRgbaSha256": "54a01983737f9090ba284403d9c14abae11e157f6ec3a7f69d3ca58233f2163a",
+      "byteLength": 14291967
+    },
+    {
+      "asset": "robot-walking-west-sprites.png",
+      "source": "west",
+      "columns": 8,
+      "frames": [
+        {
+          "column": 0,
+          "alphaNumerator": 1,
+          "alphaDenominator": 1
+        },
+        {
+          "column": 1,
+          "alphaNumerator": 1,
+          "alphaDenominator": 1
+        },
+        {
+          "column": 2,
+          "alphaNumerator": 1,
+          "alphaDenominator": 1
+        },
+        {
+          "column": 3,
+          "alphaNumerator": 1,
+          "alphaDenominator": 1
+        },
+        {
+          "column": 4,
+          "alphaNumerator": 1,
+          "alphaDenominator": 1
+        },
+        {
+          "column": 5,
+          "alphaNumerator": 1,
+          "alphaDenominator": 1
+        },
+        {
+          "column": 6,
+          "alphaNumerator": 1,
+          "alphaDenominator": 1
+        },
+        {
+          "column": 7,
+          "alphaNumerator": 1,
+          "alphaDenominator": 1
+        }
+      ],
+      "pngSha256": "4b6c077ab56143b0fad4bf5139f18482d288d98c3888c39fb8d00f43e61c60ac",
+      "rawRgbaSha256": "c5b9d1423ad1ec2294e47e1428e59dcdac3940fd804b6a4630d5946282aa320a",
+      "byteLength": 14294368
+    },
+    {
+      "asset": "robot-search-sprites.png",
+      "source": "task",
+      "columns": 6,
+      "frames": [
+        {
+          "column": 0,
+          "alphaNumerator": 1,
+          "alphaDenominator": 1
+        },
+        {
+          "column": 1,
+          "alphaNumerator": 1,
+          "alphaDenominator": 1
+        },
+        {
+          "column": 2,
+          "alphaNumerator": 1,
+          "alphaDenominator": 1
+        },
+        {
+          "column": 3,
+          "alphaNumerator": 1,
+          "alphaDenominator": 1
+        },
+        {
+          "column": 2,
+          "alphaNumerator": 1,
+          "alphaDenominator": 1
+        },
+        {
+          "column": 1,
+          "alphaNumerator": 1,
+          "alphaDenominator": 1
+        }
+      ],
+      "pngSha256": "76e92587e973bb400f20c7a879f57d2e76862fa5fea5eff453810c9a20862dbf",
+      "rawRgbaSha256": "8844f9b5e1657fac030770fcaa445c0a925d2826a18aa933d7bfaaeb43c3ff7d",
+      "byteLength": 4404900
+    },
+    {
+      "asset": "robot-read-inspect-sprites.png",
+      "source": "task",
+      "columns": 6,
+      "frames": [
+        {
+          "column": 1,
+          "alphaNumerator": 1,
+          "alphaDenominator": 1
+        },
+        {
+          "column": 2,
+          "alphaNumerator": 1,
+          "alphaDenominator": 1
+        },
+        {
+          "column": 3,
+          "alphaNumerator": 1,
+          "alphaDenominator": 1
+        },
+        {
+          "column": 2,
+          "alphaNumerator": 1,
+          "alphaDenominator": 1
+        },
+        {
+          "column": 1,
+          "alphaNumerator": 1,
+          "alphaDenominator": 1
+        },
+        {
+          "column": 0,
+          "alphaNumerator": 1,
+          "alphaDenominator": 1
+        }
+      ],
+      "pngSha256": "2a0ae5e24c3a3ff087bc7f7f77f407f97daf24286ba853646db2c166c7bfba05",
+      "rawRgbaSha256": "1d7956ec5e37e7d33a3be6b53f71c36e40f3076e67bebfadfb7cccdab039961c",
+      "byteLength": 4403618
+    },
+    {
+      "asset": "robot-edit-implement-sprites.png",
+      "source": "task",
+      "columns": 6,
+      "frames": [
+        {
+          "column": 2,
+          "alphaNumerator": 1,
+          "alphaDenominator": 1
+        },
+        {
+          "column": 3,
+          "alphaNumerator": 1,
+          "alphaDenominator": 1
+        },
+        {
+          "column": 2,
+          "alphaNumerator": 1,
+          "alphaDenominator": 1
+        },
+        {
+          "column": 1,
+          "alphaNumerator": 1,
+          "alphaDenominator": 1
+        },
+        {
+          "column": 0,
+          "alphaNumerator": 1,
+          "alphaDenominator": 1
+        },
+        {
+          "column": 1,
+          "alphaNumerator": 1,
+          "alphaDenominator": 1
+        }
+      ],
+      "pngSha256": "4a7d3713b8f7c72f8efa7ef5b3f9e9d01899c5bd5dc1c490e728170fe276b6fe",
+      "rawRgbaSha256": "5b330c3d6dc1aa2c3ab67c31aed8a8fdbcc397c0b80c2fdd116041ee46511071",
+      "byteLength": 4406579
+    },
+    {
+      "asset": "robot-terminal-command-sprites.png",
+      "source": "task",
+      "columns": 6,
+      "frames": [
+        {
+          "column": 0,
+          "alphaNumerator": 1,
+          "alphaDenominator": 1
+        },
+        {
+          "column": 2,
+          "alphaNumerator": 1,
+          "alphaDenominator": 1
+        },
+        {
+          "column": 1,
+          "alphaNumerator": 1,
+          "alphaDenominator": 1
+        },
+        {
+          "column": 3,
+          "alphaNumerator": 1,
+          "alphaDenominator": 1
+        },
+        {
+          "column": 2,
+          "alphaNumerator": 1,
+          "alphaDenominator": 1
+        },
+        {
+          "column": 3,
+          "alphaNumerator": 1,
+          "alphaDenominator": 1
+        }
+      ],
+      "pngSha256": "d692ba900c786066a679334c0a20488d93f3e3e416b72ceac0a9003bf40ba925",
+      "rawRgbaSha256": "5ed75c6e23deb9bd996ec4a5bf77a1ef925b313432dd4cad8ceeda3dbb26cf63",
+      "byteLength": 4406801
+    },
+    {
+      "asset": "robot-review-assess-sprites.png",
+      "source": "task",
+      "columns": 6,
+      "frames": [
+        {
+          "column": 3,
+          "alphaNumerator": 1,
+          "alphaDenominator": 1
+        },
+        {
+          "column": 2,
+          "alphaNumerator": 1,
+          "alphaDenominator": 1
+        },
+        {
+          "column": 1,
+          "alphaNumerator": 1,
+          "alphaDenominator": 1
+        },
+        {
+          "column": 0,
+          "alphaNumerator": 1,
+          "alphaDenominator": 1
+        },
+        {
+          "column": 1,
+          "alphaNumerator": 1,
+          "alphaDenominator": 1
+        },
+        {
+          "column": 2,
+          "alphaNumerator": 1,
+          "alphaDenominator": 1
+        }
+      ],
+      "pngSha256": "14bbf0aeec7d026b376b42c41264cbf9089229c0825830a6224ad907ee4c0829",
+      "rawRgbaSha256": "3f05d66f1ceb51ee90184ebe5708e88be51502b7eb41a6834ab142c860ee2abe",
+      "byteLength": 4404255
+    },
+    {
+      "asset": "robot-attention-sprites.png",
+      "source": "idle",
+      "columns": 4,
+      "frames": [
+        {
+          "column": 0,
+          "alphaNumerator": 1,
+          "alphaDenominator": 1
+        },
+        {
+          "column": 1,
+          "alphaNumerator": 1,
+          "alphaDenominator": 1
+        },
+        {
+          "column": 2,
+          "alphaNumerator": 1,
+          "alphaDenominator": 1
+        },
+        {
+          "column": 3,
+          "alphaNumerator": 1,
+          "alphaDenominator": 1
+        }
+      ],
+      "pngSha256": "b7f870126dd0288dfea5c720dc6efb64002a08f893d1331e877de68e6d914e2a",
+      "rawRgbaSha256": "72fa5e3d4edda645cb1ccb863c571bdf83f3e1bd02bbd917ddc050ab7f68415f",
+      "byteLength": 4418348
+    },
+    {
+      "asset": "robot-completed-sprites.png",
+      "source": "idle",
+      "columns": 6,
+      "frames": [
+        {
+          "column": 0,
+          "alphaNumerator": 1,
+          "alphaDenominator": 1
+        },
+        {
+          "column": 0,
+          "alphaNumerator": 1,
+          "alphaDenominator": 1
+        },
+        {
+          "column": 1,
+          "alphaNumerator": 1,
+          "alphaDenominator": 1
+        },
+        {
+          "column": 2,
+          "alphaNumerator": 1,
+          "alphaDenominator": 1
+        },
+        {
+          "column": 3,
+          "alphaNumerator": 1,
+          "alphaDenominator": 1
+        },
+        {
+          "column": 3,
+          "alphaNumerator": 1,
+          "alphaDenominator": 1
+        }
+      ],
+      "pngSha256": "07a2009fc00810a63beab50aca468715cde7de3f2873c399592b431d310b7a70",
+      "rawRgbaSha256": "77f025146325d891c5099c8c0d9a580ec26751bbfb643a31169ef84459258511",
+      "byteLength": 4516494
+    },
+    {
+      "asset": "robot-failed-sprites.png",
+      "source": "task",
+      "columns": 6,
+      "frames": [
+        {
+          "column": 0,
+          "alphaNumerator": 1,
+          "alphaDenominator": 1
+        },
+        {
+          "column": 1,
+          "alphaNumerator": 1,
+          "alphaDenominator": 1
+        },
+        {
+          "column": 2,
+          "alphaNumerator": 1,
+          "alphaDenominator": 1
+        },
+        {
+          "column": 3,
+          "alphaNumerator": 1,
+          "alphaDenominator": 1
+        },
+        {
+          "column": 2,
+          "alphaNumerator": 1,
+          "alphaDenominator": 1
+        },
+        {
+          "column": 1,
+          "alphaNumerator": 1,
+          "alphaDenominator": 1
+        }
+      ],
+      "pngSha256": "76e92587e973bb400f20c7a879f57d2e76862fa5fea5eff453810c9a20862dbf",
+      "rawRgbaSha256": "8844f9b5e1657fac030770fcaa445c0a925d2826a18aa933d7bfaaeb43c3ff7d",
+      "byteLength": 4404900
+    },
+    {
+      "asset": "robot-cancelled-sprites.png",
+      "source": "idle",
+      "columns": 4,
+      "frames": [
+        {
+          "column": 3,
+          "alphaNumerator": 1,
+          "alphaDenominator": 1
+        },
+        {
+          "column": 2,
+          "alphaNumerator": 1,
+          "alphaDenominator": 1
+        },
+        {
+          "column": 1,
+          "alphaNumerator": 1,
+          "alphaDenominator": 1
+        },
+        {
+          "column": 0,
+          "alphaNumerator": 1,
+          "alphaDenominator": 1
+        }
+      ],
+      "pngSha256": "0f4ff3e8b7ec4909a620192afbb0987b0c21877f48ecc73fccf041dd1fe567d6",
+      "rawRgbaSha256": "54c7f72f3caf6f2b55b69681486004fd7c7968c60def598c39e33664f40a8861",
+      "byteLength": 4416870
+    },
+    {
+      "asset": "robot-materialize-sprites.png",
+      "source": "idle",
+      "columns": 8,
+      "frames": [
+        {
+          "column": 0,
+          "alphaNumerator": 1,
+          "alphaDenominator": 8
+        },
+        {
+          "column": 0,
+          "alphaNumerator": 2,
+          "alphaDenominator": 8
+        },
+        {
+          "column": 0,
+          "alphaNumerator": 3,
+          "alphaDenominator": 8
+        },
+        {
+          "column": 0,
+          "alphaNumerator": 4,
+          "alphaDenominator": 8
+        },
+        {
+          "column": 0,
+          "alphaNumerator": 5,
+          "alphaDenominator": 8
+        },
+        {
+          "column": 0,
+          "alphaNumerator": 6,
+          "alphaDenominator": 8
+        },
+        {
+          "column": 0,
+          "alphaNumerator": 7,
+          "alphaDenominator": 8
+        },
+        {
+          "column": 0,
+          "alphaNumerator": 8,
+          "alphaDenominator": 8
+        }
+      ],
+      "pngSha256": "343e45ffd8426aed5bd6697af347c84ae36be245d515369ebdeb229894926635",
+      "rawRgbaSha256": "c0a5ec1bfe09d4166c7d827ecc1df953635411746fe2474b1a3769b1e00c143d",
+      "byteLength": 12979531
+    },
+    {
+      "asset": "robot-dematerialize-sprites.png",
+      "source": "idle",
+      "columns": 8,
+      "frames": [
+        {
+          "column": 0,
+          "alphaNumerator": 8,
+          "alphaDenominator": 8
+        },
+        {
+          "column": 0,
+          "alphaNumerator": 7,
+          "alphaDenominator": 8
+        },
+        {
+          "column": 0,
+          "alphaNumerator": 6,
+          "alphaDenominator": 8
+        },
+        {
+          "column": 0,
+          "alphaNumerator": 5,
+          "alphaDenominator": 8
+        },
+        {
+          "column": 0,
+          "alphaNumerator": 4,
+          "alphaDenominator": 8
+        },
+        {
+          "column": 0,
+          "alphaNumerator": 3,
+          "alphaDenominator": 8
+        },
+        {
+          "column": 0,
+          "alphaNumerator": 2,
+          "alphaDenominator": 8
+        },
+        {
+          "column": 0,
+          "alphaNumerator": 1,
+          "alphaDenominator": 8
+        }
+      ],
+      "pngSha256": "3f5bc7baf33b6e07236e0fa3faf28fcb92784920c75d8f9d42249bc5467d2e9f",
+      "rawRgbaSha256": "4d02283df00f608565ae195dcea865d5665c5a7a53077298a7749f894e1faf61",
+      "byteLength": 12979889
+    },
+    {
+      "asset": "robot-recover-sprites.png",
+      "source": "idle",
+      "columns": 8,
+      "frames": [
+        {
+          "column": 0,
+          "alphaNumerator": 2,
+          "alphaDenominator": 8
+        },
+        {
+          "column": 0,
+          "alphaNumerator": 4,
+          "alphaDenominator": 8
+        },
+        {
+          "column": 0,
+          "alphaNumerator": 5,
+          "alphaDenominator": 8
+        },
+        {
+          "column": 0,
+          "alphaNumerator": 6,
+          "alphaDenominator": 8
+        },
+        {
+          "column": 0,
+          "alphaNumerator": 7,
+          "alphaDenominator": 8
+        },
+        {
+          "column": 0,
+          "alphaNumerator": 8,
+          "alphaDenominator": 8
+        },
+        {
+          "column": 0,
+          "alphaNumerator": 8,
+          "alphaDenominator": 8
+        },
+        {
+          "column": 0,
+          "alphaNumerator": 8,
+          "alphaDenominator": 8
+        }
+      ],
+      "pngSha256": "a35da2a176828344686237c88d78e923a3f74f60eb01b8f6157f4dcc51d1cd05",
+      "rawRgbaSha256": "e11560d7ae7ac8c30b08b7c4135aba8bbea9de65cdd83ef3561acdfbe01bb9a6",
+      "byteLength": 9850989
+    }
+  ]
+}

@@ -1,16 +1,21 @@
-# aro-canvas-for-copilot
+# Aro Agent Monitor
 
-## Aro Agent Monitor
+**See your Copilot agents at work.** Aro Agent Monitor is a Copilot canvas that
+turns live session activity into an animated isometric workflow office, so you
+can follow who is working, on what, and how it is going.
 
-**Aro Agent Monitor** is the `aro-agent-monitor` Copilot canvas. It turns
-live session events and validated agent status reports into an animated
-isometric workflow office, with a running count and agent cards showing each
-agent's task, details, role, stage, model, and status. The monitor shows Aro as
-the local coordinator and tracks specialist and judge activity in the current
-session. Idle agents can be hidden, and completed, failed, or cancelled agents
-remain visible briefly after they finish.
+<!-- TODO: Add a screenshot or demo GIF of the workflow office here (e.g. docs/media/aro-agent-monitor.gif) and replace this comment with the image. -->
 
-## Get the canvas from the Aro Marketplace
+## Highlights
+
+- **Live workflow office** showing Aro as the coordinator, with specialists and
+  judges as they become active.
+- **Agent cards** with each agent's task, role, stage, model, and status.
+- **Running count** and clear completed, failed, and cancelled states.
+- **Focused view**: idle agents can be hidden, and finished agents stay visible
+  briefly before they fade.
+
+## Install from the Aro Marketplace
 
 ### VS Code
 
@@ -38,6 +43,21 @@ copilot plugin install aro-agent-monitor@aro-marketplace
 After installation, open **Aro Agent Monitor** from the available canvases in a
 Copilot session.
 
-Installing from the Marketplace is the recommended way to obtain the canvas;
-the local preview instructions below are for development and do not install
-the Marketplace package.
+Marketplace installation is the recommended way to get the canvas.
+
+## Quick start
+
+1. Install **Aro Agent Monitor** using one of the methods above.
+2. Start a GitHub Copilot session.
+3. Open **Aro Agent Monitor** from the available canvases.
+4. Watch the workflow office update as agent activity is observed.
+
+> **Observer, not orchestrator:** the canvas visualizes observed session activity
+> and never creates, routes, or controls agents.
+
+## Learn more
+
+- [Agent workflow](docs/agent-workflow.md): how the monitor observes sessions
+  and what the workflow office displays.
+- [Development](docs/development.md): workspace installation, npm scripts, the
+  UI simulator, launch configurations, and developer setup.

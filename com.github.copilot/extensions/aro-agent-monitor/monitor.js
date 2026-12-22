@@ -48,7 +48,12 @@ export function isTerminalAgentStatus(status) {
 }
 
 export function terminalAgentExpired(agent, now = Date.now()) {
-  if (!agent || !isTerminalAgentStatus(agent.status)) return false;
+  if (
+    !agent
+    || !isTerminalAgentStatus(agent.status)
+    || agent.role === 'coordinator'
+    || isCoordinatorIdentity(agent)
+  ) return false;
   const completedAt = Date.parse(agent.completedAt || agent.updatedAt || '');
   return Number.isFinite(completedAt)
     && now - completedAt >= TERMINAL_RETENTION_MS;
@@ -128,6 +133,8 @@ export function activityTextFromEvent(event, fallback = 'Working') {
     typeof data.result === 'string' ? data.result : undefined,
     typeof data.error === 'string' ? data.error : undefined,
     typeof data.output === 'string' ? data.output : undefined,
+    typeof data.command === 'string' ? data.command : undefined,
+    typeof data.arguments?.command === 'string' ? data.arguments.command : undefined,
     data.toolName,
     data.tool,
     data.name,
@@ -156,9 +163,44 @@ function cleanActivityString(value, field, maxLength) {
   return cleaned === undefined ? undefined : redactSensitiveActivity(cleaned);
 }
 
+const activityCorrelationIds = new WeakMap();
+
+function historyEntryWithCorrelation(entry, correlationId) {
+  const frozen = Object.freeze(entry);
+  if (correlationId) activityCorrelationIds.set(frozen, correlationId);
+  return frozen;
+}
+
+function failedHistoryText(previous, next) {
+  const failurePrefix = 'Failed: Running command';
+  if (!String(previous || '').startsWith('Running command') || !next.startsWith(failurePrefix)) {
+    return next;
+  }
+  const failureDetail = next.slice(failurePrefix.length).replace(/^\s*—\s*/, '').trim();
+  const previousDetail = previous
+    .slice('Running command'.length)
+    .replace(/^\s*—\s*/, '')
+    .trim();
+  if (!failureDetail || failureDetail === previousDetail) return `Failed: ${previous}`;
+  return `Failed: ${previous} — ${failureDetail}`;
+}
+
+function semanticHistoryText(value) {
+  return redactSensitiveActivity(String(value || ''))
+    .replace(/^(?:finished|completed)\s*:?\s*/i, '')
+    .replace(/^failed\s*:\s*/i, '')
+    .trim();
+}
+
 function appendActivityHistory(existing, activity) {
   const text = typeof activity === 'string' ? activity : activity?.text;
   const completed = typeof activity === 'object' && activity?.completed === true;
+  const replaceActive = typeof activity === 'object' && activity?.replaceActive === true;
+  const requireExactMatch = typeof activity === 'object' && activity?.exactMatch === true;
+  const correlationId =
+    typeof activity === 'object' && typeof activity?.correlationId === 'string'
+      ? activity.correlationId
+      : '';
   const cleanedText = redactSensitiveActivity(String(text || '')).slice(0, 500);
   const cleaned = completed
     ? cleanedText.replace(/^(?:finished|completed)\s*:?\s*/i, '').trim()
@@ -168,30 +210,99 @@ function appendActivityHistory(existing, activity) {
   const kind = typeof activity === 'object' && typeof activity?.kind === 'string'
     ? activity.kind
     : 'activity';
-  if (completed) {
-    const matchingIndex = history.findLastIndex(
-      (entry, index) =>
-        index >= 0
-        && !entry?.completed
-        && entry?.kind !== 'error'
-        && (entry?.kind === kind || kind === 'complete'),
-    );
-    const previousIndex = matchingIndex >= 0
-      ? matchingIndex
-      : history.findLastIndex((entry) => !entry?.completed && entry?.kind !== 'error');
-    if (previousIndex >= 0) {
-      history[previousIndex] = Object.freeze({
-        ...history[previousIndex],
-        completed: true,
-      });
+  const matchKind =
+    typeof activity === 'object' && typeof activity?.matchKind === 'string'
+      ? activity.matchKind
+      : kind;
+  const correlatedIndex = correlationId
+    ? history.findLastIndex((entry) =>
+      entry && activityCorrelationIds.get(entry) === correlationId)
+    : -1;
+  const matchingKindAndTextIndex = history.findLastIndex((entry) => {
+    if (
+      !entry
+      || entry.completed
+      || entry.kind === 'error'
+      || !(
+        entry.kind === matchKind
+        || (matchKind === 'complete' && entry.kind === 'activity')
+      )
+      || semanticHistoryText(entry.text) !== semanticHistoryText(cleaned)
+    ) {
+      return false;
+    }
+    const entryCorrelationId = activityCorrelationIds.get(entry);
+    return !correlationId || !entryCorrelationId || entryCorrelationId === correlationId;
+  });
+  const matchingKindIndex = history.findLastIndex(
+    (entry, index) =>
+      index >= 0
+      && !entry?.completed
+      && entry?.kind !== 'error'
+      && (
+        entry?.kind === matchKind
+        || (matchKind === 'complete' && entry?.kind === 'activity')
+      ),
+  );
+  const matchingIndex = replaceActive || completed
+    ? (
+      correlatedIndex >= 0
+        ? correlatedIndex
+        : requireExactMatch
+          ? matchingKindAndTextIndex
+          : matchingKindIndex
+    )
+    : -1;
+  if (completed || replaceActive) {
+    if (matchingIndex >= 0) {
+      const match = history[matchingIndex];
+      const replacementText = replaceActive
+        ? failedHistoryText(match?.text || '', cleaned)
+        : cleaned;
+      const unchanged =
+        match?.completed === completed
+        && (replaceActive ? match?.text === replacementText && match?.kind === kind : true);
+      if (unchanged) return history.slice(-ACTIVITY_HISTORY_LIMIT);
+      history[matchingIndex] = historyEntryWithCorrelation(
+        replaceActive
+          ? {
+            kind,
+            text: replacementText,
+            ...(completed ? { completed: true } : {}),
+          }
+          : {
+            ...match,
+            completed: true,
+          },
+        correlationId || activityCorrelationIds.get(match),
+      );
       return history.slice(-ACTIVITY_HISTORY_LIMIT);
     }
   }
-  history.push({
-    kind,
-    text: cleaned,
-    ...(completed ? { completed: true } : {}),
-  });
+  if (!completed && !replaceActive) {
+    if (correlatedIndex >= 0) return history.slice(-ACTIVITY_HISTORY_LIMIT);
+    if (matchingKindAndTextIndex >= 0) {
+      const match = history[matchingKindAndTextIndex];
+      if (
+        correlationId
+        && !activityCorrelationIds.has(match)
+      ) {
+        history[matchingKindAndTextIndex] = historyEntryWithCorrelation(
+          { ...match },
+          correlationId,
+        );
+      }
+      return history.slice(-ACTIVITY_HISTORY_LIMIT);
+    }
+  }
+  history.push(historyEntryWithCorrelation(
+    {
+      kind,
+      text: cleaned,
+      ...(completed ? { completed: true } : {}),
+    },
+    correlationId,
+  ));
   return history.slice(-ACTIVITY_HISTORY_LIMIT);
 }
 
@@ -265,7 +376,14 @@ export function activityKindFromEvent(event, kind = 'tool-start') {
   if (kind === 'agent-failed') return 'error';
   const data = event?.data ?? {};
   if (data.success === false || kind === 'assistant-error') return 'error';
+  const managementOperation = aroManagementOperationFromEvent(event);
+  if (managementOperation) return managementOperation.kind;
   const toolName = String(data.toolName || data.tool || data.name || '').toLowerCase();
+  if (
+    /(?:^|[._-])open(?:file)?(?:$|[._-])/.test(toolName)
+    && !toolName.includes('browser')
+    && !toolName.includes('playwright')
+  ) return 'open';
   if (toolName.includes('search') || /(?:^|[._-])(rg)(?:$|[._-])/.test(toolName)) return 'search';
   if (toolName.includes('read') || toolName.includes('view') || toolName.includes('screenshot')) {
     return 'read';
@@ -285,7 +403,133 @@ export function activityKindFromEvent(event, kind = 'tool-start') {
   return kind === 'tool-complete' ? 'complete' : 'activity';
 }
 
+function accessibleEventFieldValues(event) {
+  const identifierKeys = [
+    'type',
+    'eventType',
+    'eventName',
+    'kind',
+    'category',
+    'operation',
+    'action',
+    'toolName',
+    'tool',
+    'toolStartName',
+    'name',
+  ];
+  const descriptionKeys = [
+    'title',
+    'label',
+    'summary',
+    'description',
+    'detail',
+    'task',
+    'message',
+    'resource',
+    'target',
+    'path',
+  ];
+  const identifiers = [];
+  const descriptions = [];
+  const addFields = (source, argumentFields = false) => {
+    if (!source || typeof source !== 'object') return;
+    for (const key of identifierKeys) {
+      const value = source[key];
+      if (typeof value === 'string' && value.trim()) identifiers.push(value);
+    }
+    for (const key of descriptionKeys) {
+      const value = source[key];
+      if (typeof value === 'string' && value.trim()) descriptions.push(value);
+    }
+    if (!argumentFields) return;
+    for (const key of ['arguments', 'argumentsJson', 'input']) {
+      const value = source[key];
+      if (typeof value !== 'string') {
+        addFields(value, true);
+        continue;
+      }
+      try {
+        const parsed = JSON.parse(value);
+        addFields(parsed, true);
+      } catch {
+        descriptions.push(value);
+      }
+    }
+  };
+  addFields(event);
+  addFields(event?.data);
+  addFields(eventActionArguments(event), true);
+  return { identifiers, descriptions };
+}
+
+function normalizeManagementOperationText(value) {
+  return String(value || '')
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+}
+
+export function aroManagementOperationFromEvent(event) {
+  const { identifiers, descriptions } = accessibleEventFieldValues(event);
+  const identifierText = identifiers
+    .map(normalizeManagementOperationText)
+    .join(' ');
+  const toolText = normalizeManagementOperationText(
+    event?.data?.toolName
+    || event?.data?.tool
+    || event?.toolStartName
+    || event?.toolName,
+  );
+  const descriptionText = descriptions
+    .map(normalizeManagementOperationText)
+    .join(' ');
+  const allText = `${identifierText} ${descriptionText}`.trim();
+  const operation = allText.match(/\bmodel(?: selection)? policy\b/)
+    || allText.match(/\bpolicy for (?:the )?model\b/)
+    ? 'model-policy'
+    : allText.match(/\bagent catalog\b/)
+      || allText.match(/\bagents? (?:list|registry|directory)\b/)
+      || allText.match(/\b(?:available|listed) (?:agents|specialists)\b/)
+      || allText.match(/\b(?:list|read|get|load|fetch) (?:available )?(?:agents|specialists)\b/)
+      || descriptionText.match(/\b(?:com github copilot|github copilot|copilot) agents\b/)
+      ? 'agent-catalog'
+      : identifierText.match(/\b(?:route|router|routing|agent routing|select agent|choose agent|agent selection|specialist selection)\b/)
+        || descriptionText.match(/^(?:route|routing|select(?:ing)? (?:an? )?(?:agent|specialist)|choos(?:e|ing) (?:an? )?(?:agent|specialist))\b/)
+        ? 'routing'
+        : identifierText.match(/\b(?:dispatch|dispatcher|dispatching)\b/)
+          || /^(?:task|agent|subagent)$/.test(toolText)
+          || descriptionText.match(/^(?:dispatch|dispatching|delegate|delegating)\b/)
+          ? 'dispatch'
+          : '';
+  return {
+    'model-policy': Object.freeze({
+      type: 'model-policy',
+      kind: 'read',
+      label: 'Read model policy',
+    }),
+    'agent-catalog': Object.freeze({
+      type: 'agent-catalog',
+      kind: 'read',
+      label: 'Read agent catalog',
+    }),
+    routing: Object.freeze({
+      type: 'routing',
+      kind: 'agent',
+      label: 'Route request',
+    }),
+    dispatch: Object.freeze({
+      type: 'dispatch',
+      kind: 'agent',
+      label: 'Dispatch specialist',
+    }),
+  }[operation] || null;
+}
+
 export function actionSummaryFromEvent(event, kind = 'tool-start') {
+  const managementOperation = aroManagementOperationFromEvent(event);
+  if (managementOperation) return managementOperation.label;
   const data = event?.data ?? {};
   const pertinentText = activityTextFromEvent(event, '');
   const hasSpecificActivity = Boolean(
@@ -337,6 +581,13 @@ export function actionSummaryFromEvent(event, kind = 'tool-start') {
     action = target ? `Read skill ${target}` : 'Read skill';
   } else if (toolKey.includes('apply_patch') || toolKey.includes('edit') || toolKey.includes('write')) {
     action = target ? `Edit ${compactActionTarget(target)}` : 'Edit files';
+  } else if (
+    /(?:^|[._-])open(?:file)?(?:$|[._-])/.test(toolKey)
+    && !toolKey.includes('browser')
+    && !toolKey.includes('playwright')
+  ) {
+    const file = String(input.path || input.file || input.filePath || target).trim();
+    action = file ? `Open ${compactActionTarget(file)}` : 'Open file';
   } else if (toolKey.includes('view') || toolKey.includes('read') || toolKey.includes('screenshot')) {
     const path = String(input.path || input.file || input.filePath || target).trim();
     const range = lineRangeFromArguments(input);
@@ -363,20 +614,172 @@ export function actionSummaryFromEvent(event, kind = 'tool-start') {
         : 'Working';
   }
 
-  if (kind === 'tool-complete' && hasSpecificActivity) {
-    return redactSensitiveActivity(
-      data.success === false ? `Failed: ${pertinentText}` : `Finished: ${pertinentText}`,
-    );
+  const isTerminalAction = [
+    'powershell',
+    'terminal',
+    'command',
+    'run',
+  ].some((marker) => toolKey.includes(marker));
+  if (isTerminalAction) {
+    return data.success === false ? 'Command failed' : 'Running command';
   }
-  if (hasSpecificActivity && kind !== 'tool-complete') {
-    return redactSensitiveActivity(pertinentText);
+
+  const normalizedAction = (hasSpecificActivity ? pertinentText : action)
+    .replace(/^(?:finished|completed)\s*:?\s*/i, '')
+    .trim();
+  if (kind === 'tool-complete' && data.success === false) {
+    return redactSensitiveActivity(`Failed: ${normalizedAction}`);
   }
-  if (kind === 'tool-complete') {
-    return redactSensitiveActivity(
-      data.success === false ? `Failed: ${action}` : `Finished: ${action}`,
-    );
+  return redactSensitiveActivity(normalizedAction || action);
+}
+
+function toolCorrelationIdFromEvent(event) {
+  const data = event?.data ?? {};
+  const correlationId =
+    data.toolCallId
+    ?? data.tool_call_id
+    ?? data.callId
+    ?? data.correlationId
+    ?? event?.toolCallId
+    ?? event?.tool_call_id;
+  if (correlationId === undefined || correlationId === null || correlationId === '') return '';
+  return String(correlationId);
+}
+
+function subagentIdentityCandidates(event) {
+  const data = event?.data ?? {};
+  const candidates = [
+    data.subagentId,
+    data.subagent_id,
+    data.childAgentId,
+    data.child_agent_id,
+    data.agentId,
+    data.agent_id,
+    event?.subagentId,
+    event?.subagent_id,
+    event?.childAgentId,
+    event?.child_agent_id,
+    data.toolCallId,
+    data.tool_call_id,
+    event?.agentId,
+  ];
+  return candidates
+    .map((value) => typeof value === 'string' ? value.trim() : '')
+    .filter(Boolean);
+}
+
+function directSubagentIdentity(event) {
+  return subagentIdentityCandidates(event)[0];
+}
+
+function eventExplicitlyIdentifiesSubagent(event) {
+  const data = event?.data ?? {};
+  if (
+    data.subagentId
+    || data.subagent_id
+    || data.childAgentId
+    || data.child_agent_id
+    || event?.subagentId
+    || event?.subagent_id
+    || event?.childAgentId
+    || event?.child_agent_id
+    || data.isSubagent === true
+    || event?.isSubagent === true
+  ) return true;
+  const role = [
+    data.agentRole,
+    data.role,
+    event?.agentRole,
+    event?.role,
+  ].find((value) => typeof value === 'string' && value.trim());
+  if (
+    typeof role === 'string'
+    && /(?:subagent|specialist|judge)/i.test(role)
+  ) return true;
+  const eventType = [
+    event?.type,
+    event?.eventType,
+    event?.eventName,
+    data.type,
+    data.eventType,
+    data.eventName,
+  ].find((value) => typeof value === 'string' && value.trim());
+  if (typeof eventType === 'string' && /subagent/i.test(eventType)) return true;
+  const eventAgentId =
+    typeof event?.agentId === 'string' ? event.agentId.trim() : '';
+  const name = data.agentDisplayName || data.agentName || data.name;
+  return Boolean(
+    eventAgentId
+    && typeof name === 'string'
+    && name.trim()
+    && inferAgentRole({ agentId: eventAgentId, name }) !== 'coordinator',
+  );
+}
+
+function sessionEventAgentName(
+  event,
+  { agentId, existing, coordinatorEvent = false, isSubagent = false } = {},
+) {
+  if (
+    coordinatorEvent
+    || (
+      !isSubagent
+      && (
+        existing?.role === 'coordinator'
+        || isCoordinatorIdentity({ agentId })
+      )
+    )
+  ) {
+    return existing?.name || 'Aro';
   }
-  return redactSensitiveActivity(action);
+  const data = event?.data ?? {};
+  return normalizeAgentName(
+    data.agentDisplayName
+    || data.agentName
+    || existing?.name
+    || (agentId === 'aro' ? 'Aro' : 'Agent'),
+  );
+}
+
+function detailedActivityFromEvent(event, kind, summary) {
+  const data = event?.data ?? {};
+  const managementOperation = aroManagementOperationFromEvent(event);
+  if (managementOperation) {
+    return kind === 'tool-complete' && data.success === false
+      ? `Failed: ${managementOperation.label}`
+      : managementOperation.label;
+  }
+  const toolName = String(
+    data.toolName
+    || data.tool
+    || data.name
+    || event?.toolStartName
+    || event?.toolName
+    || '',
+  );
+  const explicit = activityTextFromEvent(event, '').trim();
+  const detail = explicit && explicit !== toolName ? explicit : summary;
+  const terminalKind = activityKindFromEvent(event, kind) === 'terminal'
+    || summary === 'Running command'
+    || summary === 'Command failed';
+  const failed = kind === 'tool-complete' && data.success === false;
+  if (terminalKind) {
+    const prefix = failed ? 'Failed: Running command' : 'Running command';
+    const terminalDetail =
+      detail
+      && detail !== toolName
+      && detail !== 'Running command'
+      && detail !== 'Command failed'
+        ? ` — ${detail}`
+        : '';
+    return redactSensitiveActivity(`${prefix}${terminalDetail}`);
+  }
+  if (failed && !/^failed\s*:/i.test(detail)) {
+    return redactSensitiveActivity(`Failed: ${detail}`);
+  }
+  return redactSensitiveActivity(
+    detail.replace(/^(?:finished|completed)\s*:?\s*/i, '').trim() || summary,
+  );
 }
 
 export function validateStatusInput(input) {
@@ -435,7 +838,8 @@ export class AgentMonitor {
     this.listeners = new Set();
     this.updatedAt = new Date().toISOString();
     this.unsubscribeSession = undefined;
-    this.activeSubagentId = undefined;
+    this.subagentAliases = new Map();
+    this.subagentChildren = new Set();
     this.terminalTimers = new Map();
   }
 
@@ -472,12 +876,45 @@ export class AgentMonitor {
     try {
       subscribe('subagent.started', (event) => {
         const data = event?.data ?? {};
-        const agentId = event?.agentId ?? data.toolCallId;
+        const agentId = this.#resolveSubagentIdentity(event, { allowNew: true });
         if (!agentId) return;
-        const name = normalizeAgentName(
-          data.agentDisplayName || data.agentName || 'Agent',
-        );
-        this.activeSubagentId = agentId;
+        const existing = this.agents.get(agentId);
+        const coordinatorEvent =
+          !this.subagentChildren.has(agentId)
+          && (
+            existing?.role === 'coordinator'
+            || isCoordinatorIdentity({ agentId })
+          )
+          && inferAgentRole({
+            agentId,
+            name: data.agentDisplayName || data.agentName || existing?.name,
+          }) === 'coordinator';
+        const eventAgentId =
+          typeof event?.agentId === 'string' ? event.agentId.trim() : '';
+        const hasChildSpecificIdentity = subagentIdentityCandidates(event).length > 1
+          || Boolean(
+            data.subagentId
+            || data.agentId
+            || event?.subagentId
+            || data.toolCallId,
+          );
+        if (
+          existing
+          && !this.subagentChildren.has(agentId)
+          && !coordinatorEvent
+          && (
+            !hasChildSpecificIdentity
+            || eventAgentId === agentId
+          )
+        ) return;
+        const parentAgentId = coordinatorEvent
+          ? undefined
+          : this.#rememberSubagent(event, agentId);
+        const name = sessionEventAgentName(event, {
+          agentId,
+          existing,
+          coordinatorEvent,
+        });
         const action = name === 'Aro'
           ? 'Starting coordination'
           :           `Dispatching ${name}`;
@@ -500,32 +937,70 @@ export class AgentMonitor {
           task: action,
           model: data.model,
           detail: activity,
-          activityHistory: appendActivityHistory(undefined, {
+          activityHistory: appendActivityHistory(existing?.activityHistory, {
             kind: 'agent',
             text: activity,
           }),
           source: 'session-event',
           startedAt: event.timestamp || new Date().toISOString(),
+          ...(existing?.parentAgentId || parentAgentId
+            ? { parentAgentId: existing?.parentAgentId || parentAgentId }
+            : {}),
         });
       });
 
       for (const [type, status] of [
         ['subagent.completed', 'completed'],
         ['subagent.failed', 'failed'],
+        ['subagent.cancelled', 'cancelled'],
       ]) {
         subscribe(type, (event) => {
           const data = event?.data ?? {};
-          const agentId = event?.agentId ?? data.toolCallId;
+          const agentId = this.#resolveSubagentIdentity(event, { allowNew: true });
           if (!agentId) return;
           const existing = this.agents.get(agentId);
-          const nextStatus = data.cancelled ? 'cancelled' : status;
-          if (this.activeSubagentId === agentId) this.activeSubagentId = undefined;
-          const name = normalizeAgentName(
-            data.agentDisplayName
-            || data.agentName
-            || existing?.name
-            || 'Agent',
-          );
+          const coordinatorEvent =
+            !this.subagentChildren.has(agentId)
+            && (
+              existing?.role === 'coordinator'
+              || isCoordinatorIdentity({ agentId })
+            )
+            && inferAgentRole({
+              agentId,
+              name:
+                data.agentDisplayName
+                || data.agentName
+                || existing?.name,
+            }) === 'coordinator';
+          const eventAgentId =
+            typeof event?.agentId === 'string' ? event.agentId.trim() : '';
+          const hasChildSpecificIdentity = subagentIdentityCandidates(event).length > 1
+            || Boolean(
+              data.subagentId
+              || data.agentId
+              || event?.subagentId
+              || data.toolCallId,
+            );
+          if (
+            existing
+            && !this.subagentChildren.has(agentId)
+            && !coordinatorEvent
+            && (
+              !hasChildSpecificIdentity
+              || eventAgentId === agentId
+            )
+          ) return;
+          const parentAgentId = coordinatorEvent
+            ? undefined
+            : this.#rememberSubagent(event, agentId);
+          const nextStatus = data.cancelled === true || status === 'cancelled'
+            ? 'cancelled'
+            : status;
+          const name = sessionEventAgentName(event, {
+            agentId,
+            existing,
+            coordinatorEvent,
+          });
           this.#setAgent({
             ...existing,
             agentId,
@@ -563,38 +1038,26 @@ export class AgentMonitor {
             ),
             source: 'session-event',
             completedAt: event.timestamp || new Date().toISOString(),
+            ...(existing?.parentAgentId || parentAgentId
+              ? { parentAgentId: existing?.parentAgentId || parentAgentId }
+              : {}),
           });
         });
       }
 
       const updateActivity = (event, kind) => {
         const data = event?.data ?? {};
-        const explicitAgentId =
-          event?.agentId
-          ?? data.agentId
-          ?? data.subagentId;
-        const explicitName =
-          data.agentDisplayName
-          || data.agentName
-          || event?.agentDisplayName
-          || event?.agentName;
-        const agentId =
-          (explicitAgentId && this.agents.has(explicitAgentId))
-            ? explicitAgentId
-            : (this.activeSubagentId
-              || (inferAgentRole({
-                agentId: explicitAgentId,
-                name: explicitName,
-              }) === 'coordinator' ? 'aro' : undefined));
+        const { agentId, parentAgentId, isSubagent } =
+          this.#resolveToolAgentIdentity(event);
         if (!agentId) return;
         const existing = this.agents.get(agentId);
-        const name = normalizeAgentName(
-          data.agentDisplayName
-          || data.agentName
-          || existing?.name
-          || (agentId === 'aro' ? 'Aro' : 'Agent'),
-        );
+        const name = sessionEventAgentName(event, {
+          agentId,
+          existing,
+          isSubagent,
+        });
         const activity = actionSummaryFromEvent(event, kind);
+        const detailedActivity = detailedActivityFromEvent(event, kind, activity);
         const resultText =
           data.durationMs !== undefined
             ? ` · ${data.durationMs} ms`
@@ -604,6 +1067,14 @@ export class AgentMonitor {
             ? activity
             : `${activity}${resultText}`;
         const completed = kind === 'tool-complete' && data.success !== false;
+        const failed = kind === 'tool-complete' && data.success === false;
+        const activityKind = activityKindFromEvent(event, kind);
+        const matchKind = failed
+          ? activityKindFromEvent({
+            ...event,
+            data: { ...data, success: undefined },
+          }, kind)
+          : activityKind;
         this.#setAgent({
           ...existing,
           agentId,
@@ -619,8 +1090,12 @@ export class AgentMonitor {
           detail: completed ? existing?.detail || detailText : detailText,
           activityHistory: appendActivityHistory(existing?.activityHistory, {
             completed,
-            kind: activityKindFromEvent(event, kind),
-            text: detailText,
+            exactMatch: true,
+            kind: activityKind,
+            text: detailedActivity,
+            correlationId: toolCorrelationIdFromEvent(event),
+            matchKind,
+            replaceActive: failed,
           }),
           model: data.model || existing?.model,
           source: existing?.source || 'session-event',
@@ -629,6 +1104,9 @@ export class AgentMonitor {
             existing?.status === 'completed' || existing?.status === 'failed'
               ? existing.completedAt
               : undefined,
+          ...(isSubagent && (existing?.parentAgentId || parentAgentId)
+            ? { parentAgentId: existing?.parentAgentId || parentAgentId }
+            : {}),
         });
       };
 
@@ -702,7 +1180,8 @@ export class AgentMonitor {
     for (const timer of this.terminalTimers.values()) clearTimeout(timer);
     this.terminalTimers.clear();
     this.agents.clear();
-    this.activeSubagentId = undefined;
+    this.subagentAliases.clear();
+    this.subagentChildren.clear();
     this.updatedAt = new Date().toISOString();
     this.#notify();
   }
@@ -713,6 +1192,161 @@ export class AgentMonitor {
     for (const timer of this.terminalTimers.values()) clearTimeout(timer);
     this.terminalTimers.clear();
     this.listeners.clear();
+  }
+
+  #resolveSubagentIdentity(event, { allowNew = false } = {}) {
+    const knownTargets = this.#knownSubagentTargets(event);
+    if (knownTargets.size === 1) return [...knownTargets][0];
+    if (knownTargets.size > 1) return undefined;
+    if (!allowNew) return undefined;
+    const directAgentId = directSubagentIdentity(event);
+    if (!directAgentId) return undefined;
+    const data = event?.data ?? {};
+    if (
+      inferAgentRole({
+        agentId: directAgentId,
+        name: data.agentDisplayName || data.agentName || '',
+      }) === 'coordinator'
+    ) {
+      return this.#coordinatorAgentId() || directAgentId;
+    }
+    return directAgentId;
+  }
+
+  #coordinatorAgentId() {
+    const coordinators = [...this.agents.values()]
+      .filter((agent) =>
+        agent?.role === 'coordinator'
+        || isCoordinatorIdentity(agent));
+    return coordinators.find(({ agentId }) => agentId === 'aro')?.agentId
+      ?? coordinators[0]?.agentId;
+  }
+
+  #knownSubagentTargets(event) {
+    const candidates = subagentIdentityCandidates(event);
+    const knownTargets = new Set();
+    for (const candidate of candidates) {
+      const target = this.subagentAliases.get(candidate)
+        || (this.subagentChildren.has(candidate) ? candidate : undefined);
+      if (target) knownTargets.add(target);
+    }
+    return knownTargets;
+  }
+
+  #rememberSubagent(event, agentId) {
+    const data = event?.data ?? {};
+    const eventAgentId =
+      typeof event?.agentId === 'string' ? event.agentId.trim() : '';
+    const explicitParentAgentId =
+      typeof data.parentAgentId === 'string'
+        ? data.parentAgentId.trim()
+        : typeof event?.parentAgentId === 'string'
+          ? event.parentAgentId.trim()
+          : '';
+    const parentAgentId =
+      explicitParentAgentId
+      || (eventAgentId && eventAgentId !== agentId ? eventAgentId : '');
+    this.subagentChildren.add(agentId);
+    this.subagentAliases.set(agentId, agentId);
+    for (const candidate of subagentIdentityCandidates(event)) {
+      if (candidate === parentAgentId) continue;
+      if (
+        !this.subagentAliases.has(candidate)
+        || this.subagentAliases.get(candidate) === agentId
+      ) {
+        this.subagentAliases.set(candidate, agentId);
+      }
+    }
+    return parentAgentId || undefined;
+  }
+
+  #resolveToolAgentIdentity(event) {
+    const data = event?.data ?? {};
+    const managementOperation = aroManagementOperationFromEvent(event);
+    const knownTargets = this.#knownSubagentTargets(event);
+    if (knownTargets.size > 1) return {};
+    const knownSubagentId = this.#resolveSubagentIdentity(event);
+    if (knownSubagentId) {
+      return {
+        agentId: knownSubagentId,
+        parentAgentId: this.#rememberSubagent(event, knownSubagentId),
+        isSubagent: true,
+      };
+    }
+
+    const explicitSubagentId = [
+      data.subagentId,
+      data.subagent_id,
+      data.agentId,
+      data.agent_id,
+      event?.subagentId,
+      event?.subagent_id,
+      data.childAgentId,
+      data.child_agent_id,
+      event?.childAgentId,
+      event?.child_agent_id,
+    ].find((value) => typeof value === 'string' && value.trim());
+    const eventAgentId =
+      typeof event?.agentId === 'string' ? event.agentId.trim() : '';
+    if (explicitSubagentId) {
+      const agentId = explicitSubagentId.trim();
+      if (
+        inferAgentRole({
+          agentId,
+          name: data.agentDisplayName || data.agentName || '',
+        }) === 'coordinator'
+      ) {
+        return {
+          agentId: this.#coordinatorAgentId() || agentId,
+          isSubagent: false,
+        };
+      }
+      if (
+        agentId === eventAgentId
+        && this.agents.has(agentId)
+        && !this.subagentChildren.has(agentId)
+      ) {
+        return { agentId, isSubagent: false };
+      }
+      return {
+        agentId,
+        parentAgentId: this.#rememberSubagent(event, agentId),
+        isSubagent: true,
+      };
+    }
+
+    if (eventAgentId && this.agents.has(eventAgentId)) {
+      return { agentId: eventAgentId, isSubagent: false };
+    }
+    if (eventAgentId) {
+      if (
+        inferAgentRole({
+          agentId: eventAgentId,
+          name: data.agentDisplayName || data.agentName || '',
+        }) === 'coordinator'
+      ) {
+        const coordinatorId = this.#coordinatorAgentId();
+        if (coordinatorId) return { agentId: coordinatorId, isSubagent: false };
+      }
+      if (
+        managementOperation
+        && !eventExplicitlyIdentifiesSubagent(event)
+      ) {
+        return {
+          agentId: this.#coordinatorAgentId() || 'aro',
+          isSubagent: false,
+        };
+      }
+      return {};
+    }
+    if (managementOperation) {
+      return {
+        agentId: this.#coordinatorAgentId() || 'aro',
+        isSubagent: false,
+      };
+    }
+    const coordinatorId = this.#coordinatorAgentId();
+    return coordinatorId ? { agentId: coordinatorId, isSubagent: false } : {};
   }
 
   #setAgent(record, { explicitStage = record.source !== 'session-event' } = {}) {
@@ -770,6 +1404,11 @@ export class AgentMonitor {
 
   #scheduleTerminalRemoval(agent) {
     const existingTimer = this.terminalTimers.get(agent.agentId);
+    if (agent?.role === 'coordinator' || isCoordinatorIdentity(agent)) {
+      if (existingTimer) clearTimeout(existingTimer);
+      this.terminalTimers.delete(agent.agentId);
+      return;
+    }
     if (existingTimer) clearTimeout(existingTimer);
 
     const completedAt = Date.parse(agent.completedAt || agent.updatedAt || '');
@@ -1096,7 +1735,24 @@ export class MonitorServer {
       ['app.js', 'app.js'],
       ['office.js', 'office.js'],
       ['ui-state.js', 'ui-state.js'],
-      ['robot-sprites.png', 'robot-sprites.png'],
+      ['robot-idle-sprites.png', 'robot-idle-sprites.png'],
+      ['robot-task-executing-sprites.png', 'robot-task-executing-sprites.png'],
+      ['robot-walking-north-sprites.png', 'robot-walking-north-sprites.png'],
+      ['robot-walking-south-sprites.png', 'robot-walking-south-sprites.png'],
+      ['robot-walking-east-sprites.png', 'robot-walking-east-sprites.png'],
+      ['robot-walking-west-sprites.png', 'robot-walking-west-sprites.png'],
+      ['robot-search-sprites.png', 'robot-search-sprites.png'],
+      ['robot-read-inspect-sprites.png', 'robot-read-inspect-sprites.png'],
+      ['robot-edit-implement-sprites.png', 'robot-edit-implement-sprites.png'],
+      ['robot-terminal-command-sprites.png', 'robot-terminal-command-sprites.png'],
+      ['robot-review-assess-sprites.png', 'robot-review-assess-sprites.png'],
+      ['robot-attention-sprites.png', 'robot-attention-sprites.png'],
+      ['robot-completed-sprites.png', 'robot-completed-sprites.png'],
+      ['robot-failed-sprites.png', 'robot-failed-sprites.png'],
+      ['robot-cancelled-sprites.png', 'robot-cancelled-sprites.png'],
+      ['robot-materialize-sprites.png', 'robot-materialize-sprites.png'],
+      ['robot-dematerialize-sprites.png', 'robot-dematerialize-sprites.png'],
+      ['robot-recover-sprites.png', 'robot-recover-sprites.png'],
       ['office-background.png', 'office-background.png'],
       ['live-reload.js', 'live-reload.js'],
     ]);
