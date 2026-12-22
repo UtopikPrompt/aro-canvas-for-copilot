@@ -70,6 +70,10 @@ import {
   agentPresenceAt,
   agentConnectorOpacity,
   parentChildAgentConnections,
+  activeToolActivityFor,
+  sharedCollaborationWaypoint,
+  toolStationTargetFor,
+  TOOL_MOVEMENT_COOLDOWN_MS,
   advanceAgentMovement,
   agentHitAreaFor,
   activityKindForAgent,
@@ -2374,6 +2378,7 @@ test('subagent labels show an open-chat action and center a measured model capsu
     fillText(value) {
       labels.push(String(value));
     },
+    drawImage() {},
     measureText(value) {
       measuredModels.push(String(value));
       return { width: String(value).length * 4.25 };
@@ -3883,7 +3888,7 @@ test('cancelled Aro remains present, stationary, and fully opaque', {
   assert.equal(office.context.proceduralRobotAlphas.at(-1), 1);
 });
 
-test('workflow office fades connectors with endpoint appearance and reappearance', (t) => {
+test('workflow office does not create ambient cross-domain collaboration links', (t) => {
   const office = createLifecycleOffice(t);
   const judge = {
     agentId: 'judge-connector',
@@ -3898,24 +3903,20 @@ test('workflow office fades connectors with endpoint appearance and reappearance
     status: 'running',
   };
   office.update([judge, specialist]);
-  const judgeRecord = office.agents.get(judge.agentId);
   const specialistRecord = office.agents.get(specialist.agentId);
   office.draw(specialistRecord.presence.startedAt + 160);
-  assert.ok(
-    Math.abs(office.context.connectorAlphas.at(-1) - 0.5) < 1e-12,
-    'connector should follow both endpoints into view',
-  );
+  assert.equal(office.context.connectorAlphas.length, 0);
   assert.ok(
     Math.abs(
       agentConnectorOpacity(
-        judgeRecord,
+        office.agents.get(judge.agentId),
         specialistRecord,
         specialistRecord.presence.startedAt + 160,
       ) - 0.5,
     ) < 1e-12,
   );
 
-  for (const record of [judgeRecord, specialistRecord]) {
+  for (const record of [office.agents.get(judge.agentId), specialistRecord]) {
     record.presence = Object.freeze({
       phase: 'present',
       startedAt: record.presence.startedAt,
@@ -3928,23 +3929,17 @@ test('workflow office fades connectors with endpoint appearance and reappearance
   const exiting = specialistRecord.presence;
   office.draw(exiting.startedAt + 160);
   assert.equal(office.agents.has(specialist.agentId), true);
-  assert.ok(
-    Math.abs(office.context.connectorAlphas.at(-1) - 0.5) < 1e-12,
-    'connector should remain visible only while the endpoint is exiting',
-  );
+  assert.equal(office.context.connectorAlphas.length, 0);
   office.draw(exiting.startedAt + AGENT_PRESENCE_DURATION_MS);
   assert.equal(office.agents.has(specialist.agentId), false);
-  assert.ok(
-    Math.abs(office.context.connectorAlphas.at(-1) - 0.5) < 1e-12,
-    'finished exits must not render a zero-opacity connector',
-  );
+  assert.equal(office.context.connectorAlphas.length, 0);
 
   office.update([judge, specialist]);
   const reappeared = office.agents.get(specialist.agentId);
   assert.notEqual(reappeared, specialistRecord);
   assert.equal(reappeared.presence.phase, 'entering');
   office.draw(reappeared.presence.startedAt + 160);
-  assert.ok(Math.abs(office.context.connectorAlphas.at(-1) - 0.5) < 1e-12);
+  assert.equal(office.context.connectorAlphas.length, 0);
 });
 
 test('workflow office draws parent-child connectors without changing child role placement', (t) => {
@@ -4525,7 +4520,34 @@ test('workflow office loads and immediately draws the existing office background
   assert.equal(draws.length, 1);
 });
 
-test('workflow office shows a stable loading state only until all scene assets are ready', async (t) => {
+test('workflow office loads critical assets first without animating the loading state', (t) => {
+  const originalImage = globalThis.Image;
+  const requestedImages = [];
+  let animationFrames = 0;
+  globalThis.Image = class {
+    constructor() {
+      requestedImages.push(this);
+    }
+  };
+  t.after(() => {
+    if (originalImage === undefined) delete globalThis.Image;
+    else globalThis.Image = originalImage;
+  });
+
+  const office = createLifecycleOffice(t, false, false);
+  globalThis.requestAnimationFrame = () => {
+    animationFrames += 1;
+    return animationFrames;
+  };
+  assert.deepEqual(
+    requestedImages.map(({ src }) => src),
+    ['/robot-idle-sprites.png', '/office-background.png'],
+  );
+  assert.equal(animationFrames, 0, 'loading waits without a continuous RAF loop');
+  assert.equal(office.loadingOverlay, null);
+});
+
+test('workflow office shows a stable loading state until useful scene assets are ready', async (t) => {
   const [source, index, styles] = await Promise.all([
     readFile(
       new URL('../com.github.copilot/extensions/aro-agent-monitor/assets/office.js', import.meta.url),
@@ -4546,7 +4568,9 @@ test('workflow office shows a stable loading state only until all scene assets a
   assert.match(styles, /\.office-loading\s*\{[^}]*position:\s*absolute[^}]*inset:\s*0/s);
   assert.match(styles, /office-loading-track::after[^}]*animation:/s);
   assert.match(styles, /prefers-reduced-motion:[^}]+reduce[\s\S]*office-loading-track::after/);
-  assert.match(source, /#assetsReady\(\)\s*\{\s*return Boolean\(this\.backgroundImage && this\.robotSprite\)/);
+  assert.match(source, /#assetsReady\(\)/);
+  assert.match(source, /robotSpriteSettled/);
+  assert.doesNotMatch(source, /getImageData|OffscreenCanvas/);
 
   const office = createLifecycleOffice(t, true, false);
   const overlay = { hidden: false };
@@ -4811,6 +4835,121 @@ test('dispatch movement visits Aro, waits briefly, and returns once to its domai
     home,
   );
   assert.deepEqual(movement.queue, []);
+});
+
+test('real parent links make running children follow, face, and return home safely', () => {
+  const child = {
+    agentId: 'child',
+    parentAgentId: 'parent',
+    role: 'specialist',
+    stage: 'running',
+    status: 'running',
+    domain: 'Code',
+  };
+  const parent = { x: 768, y: 450, agent: { agentId: 'parent', status: 'running' } };
+  const home = { x: 630, y: 328 };
+  const movement = createAgentMovementState(child, home, home, 10);
+
+  transitionAgentMovement(movement, child, home, 20, { parent, parentPresent: true });
+  assert.equal(movement.phase, 'parent-follow');
+  assert.deepEqual(
+    { x: movement.target.x, y: movement.target.y },
+    sharedCollaborationWaypoint(parent, movement, home),
+  );
+  assert.ok(Math.hypot(
+    movement.target.x - parent.x,
+    movement.target.y - parent.y,
+  ) < 80);
+
+  transitionAgentMovement(movement, child, home, 30, { parent, parentPresent: false });
+  assert.equal(movement.phase, 'parent-return');
+  advanceAgentMovement(movement, 10_000, 10_000);
+  assert.equal(movement.phase, 'domain');
+  assert.deepEqual({ x: movement.x, y: movement.y }, home);
+});
+
+test('completed children return home while their parent remains running', () => {
+  const child = {
+    agentId: 'child',
+    parentAgentId: 'parent',
+    role: 'specialist',
+    stage: 'running',
+    status: 'running',
+    domain: 'Code',
+  };
+  const parent = { x: 768, y: 450, agent: { agentId: 'parent', status: 'running' } };
+  const home = { x: 630, y: 328 };
+  const movement = createAgentMovementState(child, home, home, 10);
+
+  transitionAgentMovement(movement, child, home, 20, { parent, parentPresent: true });
+  assert.equal(movement.phase, 'parent-follow');
+
+  transitionAgentMovement(
+    movement,
+    { ...child, status: 'completed' },
+    home,
+    30,
+    { parent, parentPresent: true },
+  );
+  assert.equal(movement.phase, 'parent-return');
+  assert.deepEqual(
+    { x: movement.target.x, y: movement.target.y },
+    home,
+  );
+
+  advanceAgentMovement(movement, 10_000, 10_000);
+  assert.equal(movement.phase, 'domain');
+  assert.deepEqual({ x: movement.x, y: movement.y }, home);
+});
+
+test('tool movement is debounced, approaches its domain, returns, and freezes on cancel', () => {
+  const running = {
+    agentId: 'tool-agent',
+    role: 'specialist',
+    stage: 'running',
+    status: 'running',
+    domain: 'Research',
+    activityHistory: [{
+      kind: 'read',
+      text: 'Read office.js',
+      correlationId: 'read-1',
+    }],
+  };
+  const home = { x: 970, y: 326 };
+  const movement = createAgentMovementState(running, home, home, 0);
+  assert.equal(activeToolActivityFor(running).key, 'read-1');
+  assert.deepEqual(toolStationTargetFor(running, home), {
+    x: 934,
+    y: 300,
+    domain: 'Research',
+  });
+
+  transitionAgentMovement(movement, running, home, 100);
+  assert.equal(movement.phase, 'tool-outbound');
+  const startedAt = movement.phaseStartedAt;
+  transitionAgentMovement(movement, running, home, 110);
+  assert.equal(movement.phaseStartedAt, startedAt, 'duplicate tool reports do not restart motion');
+  advanceAgentMovement(movement, 10_000, 10_000);
+  assert.equal(movement.phase, 'tool-active');
+
+  const completed = {
+    ...running,
+    activityHistory: running.activityHistory.map((entry) => ({
+      ...entry,
+      completed: true,
+    })),
+  };
+  transitionAgentMovement(movement, completed, home, 10_100);
+  assert.equal(movement.phase, 'tool-return');
+  assert.equal(movement.toolCooldownUntil, 10_100 + TOOL_MOVEMENT_COOLDOWN_MS);
+  advanceAgentMovement(movement, 20_000, 10_000);
+  assert.deepEqual({ x: movement.x, y: movement.y }, home);
+
+  transitionAgentMovement(movement, { ...running, status: 'cancelled' }, home, 20_100);
+  const frozen = { x: movement.x, y: movement.y };
+  assert.equal(movement.phase, 'frozen');
+  advanceAgentMovement(movement, 30_000, 10_000);
+  assert.deepEqual({ x: movement.x, y: movement.y }, frozen);
 });
 
 test('failed movement uses the nearest peripheral diagnostic point and stays inspecting', () => {

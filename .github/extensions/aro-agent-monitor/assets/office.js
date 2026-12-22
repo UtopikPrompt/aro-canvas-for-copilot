@@ -258,6 +258,32 @@ export const ROBOT_SPRITE_ASSETS = Object.freeze([
     ),
   })),
 ]);
+export const TOOL_MOVEMENT_COOLDOWN_MS = 900;
+
+const ROBOT_FALLBACK_BOUNDS = Object.freeze({
+  walking: Object.freeze({ x: 64, y: 16, width: 632, height: 992 }),
+  action: Object.freeze({ x: 152, y: 164, width: 456, height: 692 }),
+  idle: Object.freeze({ x: 160, y: 164, width: 424, height: 692 }),
+});
+
+function robotFallbackBoundsFor(specification) {
+  const asset = String(specification?.asset || '').toLowerCase();
+  const bounds = asset.includes('walking-')
+    ? ROBOT_FALLBACK_BOUNDS.walking
+    : asset.includes('idle')
+      || asset.includes('attention')
+      || asset.includes('completed')
+      || asset.includes('cancelled')
+      || asset.includes('materialize')
+      || asset.includes('dematerialize')
+      || asset.includes('recover')
+      ? ROBOT_FALLBACK_BOUNDS.idle
+      : ROBOT_FALLBACK_BOUNDS.action;
+  return Array.from(
+    { length: ROBOT_ROW_COUNT * Math.max(1, Number(specification?.columns) || 1) },
+    () => Object.freeze({ ...bounds }),
+  );
+}
 export const ROBOT_FRAME_DESCRIPTORS = Object.freeze(
   Array.from({ length: ROBOT_FRAME_COUNT }, (_, frame) => {
     const sprite = ROBOT_SPRITE_ASSETS.find(({ frames }) => frames.includes(frame));
@@ -628,6 +654,56 @@ export function parentChildAgentConnections(records) {
       ? byId.get(parentAgentId)
       : undefined;
     return parent && parent !== child ? [{ parent, child }] : [];
+  });
+}
+
+export function activeToolActivityFor(agent) {
+  const history = Array.isArray(agent?.activityHistory) ? agent.activityHistory : [];
+  for (let index = history.length - 1; index >= 0; index -= 1) {
+    const entry = history[index];
+    if (!['search', 'read', 'open', 'edit', 'terminal', 'review', 'assess'].includes(
+      String(entry?.kind || '').toLowerCase(),
+    )) continue;
+    if (entry.completed === true || entry.failed === true || entry.success === false) continue;
+    return {
+      ...entry,
+      key: String(
+        entry.correlationId
+        || `${entry.kind}:${entry.text}:${index}`,
+      ),
+    };
+  }
+  return null;
+}
+
+export function sharedCollaborationWaypoint(parent, child, homeTarget) {
+  const parentX = Number(parent?.x);
+  const parentY = Number(parent?.y);
+  const homeX = Number(homeTarget?.x ?? child?.x);
+  const homeY = Number(homeTarget?.y ?? child?.y);
+  if (![parentX, parentY, homeX, homeY].every(Number.isFinite)) return null;
+  const towardHomeX = homeX - parentX;
+  const towardHomeY = homeY - parentY;
+  const magnitude = Math.hypot(towardHomeX, towardHomeY);
+  const fallbackDirection = hashAgentId(child?.agent?.agentId || '') % 360 * Math.PI / 180;
+  const distance = 76;
+  return Object.freeze({
+    x: parentX + (magnitude > 1
+      ? towardHomeX / magnitude
+      : Math.cos(fallbackDirection)) * distance,
+    y: parentY + (magnitude > 1
+      ? towardHomeY / magnitude
+      : Math.sin(fallbackDirection)) * distance,
+  });
+}
+
+export function toolStationTargetFor(agent, homeTarget) {
+  const center = domainCenterFor(agent?.domain);
+  if (!center) return homeTarget;
+  return Object.freeze({
+    x: center.x,
+    y: center.y,
+    domain: center.domain,
   });
 }
 
@@ -1142,9 +1218,7 @@ export function agentPositionFor(
   const direction = (slotNumber * 137.5 + 22.5) * Math.PI / 180;
   const distance = role === 'judge'
     ? DOMAIN_AREA_RADIUS + 28
-    : slotNumber === 0
-      ? 0
-      : 28 + (slotNumber % 3) * 12;
+    : 28 + (slotNumber % 3) * 12;
   const position = Object.freeze({
     x: Math.round(workPoint.x + Math.cos(direction) * distance),
     y: Math.round(workPoint.y + Math.sin(direction) * distance),
@@ -1195,20 +1269,69 @@ export function createAgentMovementState(agent, homeTarget, position = homeTarge
     phaseStartedAt: Number(now) || 0,
     lastStage: undefined,
     lastStatus: undefined,
+    lastToolKey: '',
+    toolCooldownUntil: 0,
+    actionStartedAt: 0,
     x: Number(position?.x ?? homeTarget.x),
     y: Number(position?.y ?? homeTarget.y),
   };
 }
 
-export function transitionAgentMovement(movement, agent, homeTarget, now = 0) {
+export function transitionAgentMovement(
+  movement,
+  agent,
+  homeTarget,
+  now = 0,
+  {
+    parent = null,
+    parentPresent = true,
+  } = {},
+) {
   const state = movement ?? createAgentMovementState(agent, homeTarget, homeTarget, now);
   const nextStage = agent?.stage;
   const nextStatus = agent?.status;
   const stageEntered = nextStage === 'dispatch' && state.lastStage !== 'dispatch';
   const failureEntered = nextStatus === 'failed' && state.lastStatus !== 'failed';
+  const stopped = nextStatus === 'cancelled';
+  const activeTool = activeToolActivityFor(agent);
+  const toolKey = activeTool?.key || '';
+  const toolEntered = Boolean(
+    toolKey
+    && toolKey !== state.lastToolKey
+    && Number(now) >= Number(state.toolCooldownUntil || 0),
+  );
+  const childRunning = Boolean(
+    agent?.parentAgentId
+    && nextStatus === 'running'
+    && parent
+    && parentPresent
+    && !['completed', 'failed', 'cancelled'].includes(parent.agent?.status),
+  );
+  const childReturning = Boolean(
+    agent?.parentAgentId
+    && !stopped
+    && (
+      (
+        (!parentPresent || !parent)
+        && (
+          state.phase === 'parent-follow'
+          || state.phase === 'parent-return'
+          || nextStatus !== 'running'
+        )
+      )
+      || (
+        ['parent-follow', 'parent-return'].includes(state.phase)
+        && ['completed', 'failed', 'cancelled'].includes(nextStatus)
+      )
+    ),
+  );
   state.homeTarget = Object.freeze({ x: homeTarget.x, y: homeTarget.y });
 
-  if (failureEntered) {
+  if (stopped) {
+    state.target = movementTarget({ x: state.x, y: state.y }, 'frozen');
+    state.phase = 'frozen';
+    state.queue = [];
+  } else if (failureEntered) {
     const diagnostic = nearestDiagnosticPointFor(state);
     state.phase = 'diagnostic-outbound';
     state.target = movementTarget(diagnostic, 'diagnostic-outbound');
@@ -1231,6 +1354,37 @@ export function transitionAgentMovement(movement, agent, homeTarget, now = 0) {
       movementTarget(homeTarget, 'domain', 0),
     ];
     state.phaseStartedAt = Number(now) || 0;
+  } else if (childReturning) {
+    state.phase = 'parent-return';
+    state.target = movementTarget(homeTarget, 'parent-return');
+    state.queue = [movementTarget(homeTarget, 'domain')];
+  } else if (childRunning) {
+    const waypoint = sharedCollaborationWaypoint(parent, state, homeTarget);
+    if (waypoint) {
+      state.phase = 'parent-follow';
+      state.target = movementTarget(waypoint, 'parent-follow');
+      state.queue = [];
+    }
+  } else if (toolEntered) {
+    const station = toolStationTargetFor(agent, homeTarget);
+    state.lastToolKey = toolKey;
+    state.actionStartedAt = Number(now) || 0;
+    state.phase = 'tool-outbound';
+    state.target = movementTarget(station, 'tool-active');
+    state.queue = [];
+  } else if (
+    state.lastToolKey
+    && !toolKey
+    && ['tool-outbound', 'tool-active'].includes(state.phase)
+  ) {
+    state.toolCooldownUntil = Number(now) + TOOL_MOVEMENT_COOLDOWN_MS;
+    state.phase = 'tool-return';
+    state.target = movementTarget(homeTarget, 'domain');
+    state.queue = [];
+  } else if (nextStatus === 'idle') {
+    state.target = movementTarget({ x: state.x, y: state.y }, 'domain');
+    state.phase = 'idle';
+    state.queue = [];
   } else if (state.phase === 'dispatch-return' || state.phase === 'domain') {
     state.target = movementTarget(homeTarget, state.phase);
   } else {
@@ -1263,14 +1417,18 @@ export function advanceAgentMovement(movement, now, deltaMs) {
     }
     return state;
   }
-  if (state.phase === 'diagnostic') return state;
+  if (['diagnostic', 'tool-active', 'idle', 'frozen'].includes(state.phase)) return state;
 
   const distance = Math.hypot(target.x - state.x, target.y - state.y);
   const step = AGENT_MOVEMENT_SPEED_PX_PER_SECOND * elapsed / 1000;
   if (distance <= Math.max(0.5, step)) {
     state.x = target.x;
     state.y = target.y;
-    state.target = state.queue.shift() || movementTarget(state.target, 'domain');
+    state.target = state.queue.shift()
+      || movementTarget(
+        state.target,
+        target.phase === 'tool-active' ? 'tool-active' : 'domain',
+      );
     state.phase = state.target.phase;
     state.phaseStartedAt = timestamp;
     if (state.phase === 'domain') {
@@ -1291,6 +1449,7 @@ export function advanceAgentMovement(movement, now, deltaMs) {
 export function movementPoseFor(state) {
   if (state?.phase === 'dispatch-attention') return 'attention';
   if (state?.phase === 'diagnostic' || state?.phase === 'diagnostic-outbound') return 'read';
+  if (state?.phase === 'parent-follow' || state?.phase === 'parent-return') return 'attention';
   return '';
 }
 
@@ -2174,7 +2333,11 @@ export class WorkflowOffice {
     this.hitAreas = [];
     this.bubbleAreas = [];
     this.robotSprite = null;
+    this.robotSpriteAssets = new Map();
+    this.robotSpritePromises = new Map();
+    this.robotSpriteSettled = false;
     this.backgroundImage = null;
+    this.backgroundSettled = false;
     this.loadingOverlay =
       canvas.parentElement?.querySelector?.('.office-loading') || null;
     this.flow = undefined;
@@ -2192,7 +2355,6 @@ export class WorkflowOffice {
     this.resize();
     this.#loadRobotSprite();
     this.#loadBackground();
-    this.#loop();
   }
 
   update(agents, flow, sessionState = '') {
@@ -2422,7 +2584,19 @@ export class WorkflowOffice {
           record.movement.x = record.x;
           record.movement.y = record.y;
         }
-        transitionAgentMovement(record.movement, record.agent, separated, observedAt);
+        const parentAgentId = record.agent.parentAgentId;
+        const parent = parentAgentId ? this.agents.get(parentAgentId) : null;
+        record.parentPresent = Boolean(parentAgentId && currentIds.has(parentAgentId));
+        transitionAgentMovement(
+          record.movement,
+          record.agent,
+          separated,
+          observedAt,
+          {
+            parent,
+            parentPresent: record.parentPresent,
+          },
+        );
       }
       if (newIds.has(record.agent.agentId)) {
         record.chatAt = observedAt;
@@ -2500,7 +2674,10 @@ export class WorkflowOffice {
   }
 
   #assetsReady() {
-    return Boolean(this.backgroundImage && this.robotSprite);
+    return Boolean(
+      (this.backgroundImage || this.backgroundSettled)
+      && (this.robotSprite || this.robotSpriteSettled),
+    );
   }
 
   #syncLoadingState(assetsReady = this.#assetsReady()) {
@@ -2509,12 +2686,13 @@ export class WorkflowOffice {
   }
 
   #loop() {
-    cancelAnimationFrame(this.frame);
+    if (!this.#assetsReady()) return;
+    globalThis.cancelAnimationFrame?.(this.frame);
     const tick = (now) => {
       this.draw(now);
-      if (!this.reducedMotion) this.frame = requestAnimationFrame(tick);
+      if (!this.reducedMotion) this.frame = globalThis.requestAnimationFrame?.(tick) ?? 0;
     };
-    this.frame = requestAnimationFrame(tick);
+    this.frame = globalThis.requestAnimationFrame?.(tick) ?? 0;
   }
 
   #scheduleActivityExpiryRedraw(now) {
@@ -2720,39 +2898,15 @@ export class WorkflowOffice {
         '#7fdcff',
         1.75,
       );
-      context.restore();
-    }
-    const specialists = records.filter(
-      ({ agent }) => characterRoleForAgent(agent) === 'specialist',
-    );
-    const judges = records.filter(
-      ({ agent }) =>
-        characterRoleForAgent(agent) === 'judge'
-        && agent.stage === 'review',
-    );
-    for (const judge of judges) {
-      const specialist = specialists
-        .filter(({ agent }) => agent.status === 'running')
-        .sort((left, right) =>
-          Math.hypot(left.x - judge.x, left.y - judge.y)
-          - Math.hypot(right.x - judge.x, right.y - judge.y))[0];
-      if (!specialist) continue;
-      const opacity = agentConnectorOpacity(
-        judge,
-        specialist,
+      if (
+        !this.reducedMotion
+        && child.agent.status === 'running'
+        && parent.agent.status === 'running'
+      ) this.#drawConnectorPulse(
+        { x: parent.x, y: parent.y - 22 },
+        { x: child.x, y: child.y - 22 },
         now,
-        this.reducedMotion,
-      );
-      if (opacity <= 0) continue;
-      context.save();
-      context.globalAlpha = opacity;
-      context.setLineDash([6, 8]);
-      context.lineDashOffset = this.reducedMotion ? 0 : -now / 40;
-      line(
-        context,
-        [[judge.x, judge.y - 28], [specialist.x, specialist.y - 28]],
-        '#ef8db0',
-        2,
+        '#b8ffff',
       );
       context.restore();
     }
@@ -2783,8 +2937,31 @@ export class WorkflowOffice {
         '#8de8df',
         1.5,
       );
+      if (!this.reducedMotion) this.#drawConnectorPulse(
+        { x: coordinator.x, y: coordinator.y - 20 },
+        { x: interactionTarget.x, y: interactionTarget.y - 20 },
+        now,
+        '#c7fff9',
+      );
       context.restore();
     }
+  }
+
+  #drawConnectorPulse(start, end, now, color) {
+    const progress = (Math.max(0, Number(now) || 0) % 1200) / 1200;
+    const outward = progress <= 0.5 ? progress * 2 : (1 - progress) * 2;
+    const x = start.x + (end.x - start.x) * outward;
+    const y = start.y + (end.y - start.y) * outward;
+    const context = this.context;
+    context.save();
+    context.setLineDash([]);
+    context.shadowColor = color;
+    context.shadowBlur = 12;
+    context.fillStyle = color;
+    context.beginPath();
+    context.arc(x, y, 3.5, 0, Math.PI * 2);
+    context.fill();
+    context.restore();
   }
 
   #advanceAndDraw(record, now) {
@@ -2793,6 +2970,24 @@ export class WorkflowOffice {
     let targetX = terminalExit ? record.x : record.target.x;
     let targetY = terminalExit ? record.y : record.target.y;
     let moving = false;
+    if (
+      record.movement
+      && !coordinator
+      && !terminalExit
+      && record.movement.phase === 'parent-follow'
+    ) {
+      const parent = this.agents.get(record.agent.parentAgentId);
+      const waypoint = record.parentPresent
+        ? sharedCollaborationWaypoint(parent, record, record.movement.homeTarget)
+        : record.movement.homeTarget;
+      if (waypoint) {
+        record.movement.target = movementTarget(
+          waypoint,
+          record.parentPresent ? 'parent-follow' : 'domain',
+        );
+        record.movement.phase = record.parentPresent ? 'parent-follow' : 'parent-return';
+      }
+    }
     if (record.movement && !coordinator && !terminalExit) {
       const lastAdvancedAt = Number(record.movement.lastAdvancedAt ?? now);
       if (!this.reducedMotion) {
@@ -2814,7 +3009,15 @@ export class WorkflowOffice {
       record.y = record.movement.y;
       targetX = record.movement.target.x;
       targetY = record.movement.target.y;
-      moving = ['dispatch-outbound', 'dispatch-return', 'diagnostic-outbound']
+      moving = [
+        'dispatch-outbound',
+        'dispatch-return',
+        'diagnostic-outbound',
+        'parent-follow',
+        'parent-return',
+        'tool-outbound',
+        'tool-return',
+      ]
         .includes(record.movement.phase)
         && Math.hypot(targetX - record.x, targetY - record.y) > 0.5;
     } else if (!terminalExit && record.routeVia?.length) {
@@ -2822,9 +3025,30 @@ export class WorkflowOffice {
       targetY = record.routeVia[0].y;
     }
     if (coordinator) record.routeVia = [];
+    const linkedChild = coordinator
+      ? [...this.agents.values()].find((candidate) =>
+        candidate.agent.parentAgentId === record.agent.agentId
+        && candidate.agent.status === 'running')
+      : null;
+    const dispatchTarget = coordinator
+      ? [...this.agents.values()].find((candidate) =>
+        candidate.agent.status === 'running'
+        && candidate.agent.stage === 'dispatch'
+        && candidate !== record)
+      : null;
+    let activeTargetX = linkedChild?.x ?? dispatchTarget?.x ?? targetX;
+    let activeTargetY = linkedChild?.y ?? dispatchTarget?.y ?? targetY;
+    if (
+      record.agent.parentAgentId
+      && record.agent.status === 'running'
+      && record.parentPresent
+    ) {
+      activeTargetX = this.agents.get(record.agent.parentAgentId)?.x ?? activeTargetX;
+      activeTargetY = this.agents.get(record.agent.parentAgentId)?.y ?? activeTargetY;
+    }
     record.facingDirection = facingDirectionFor(
       record.x,
-      targetX,
+      activeTargetX,
       record.facingDirection,
     );
     if (!terminalExit && !this.reducedMotion && (!record.movement || coordinator)) {
@@ -3222,7 +3446,12 @@ export class WorkflowOffice {
     const cell = robotCellGeometryFor(role, frame);
     const cellLeft = cell.left;
     const cellTop = cell.top;
-    const sprite = this.robotSprite.assets?.get(cell.asset) || this.robotSprite;
+    const sprite = this.robotSpriteAssets.get(cell.asset)
+      || this.robotSprite?.assets?.get(cell.asset);
+    if (!sprite) {
+      this.#loadRobotSpriteAsset(cell.asset);
+      return false;
+    }
     const columnCount = sprite.columns || ROBOT_FRAME_COUNT;
     const visible = sprite.bounds[row * columnCount + cell.column];
     const body = sprite.bodyBounds[row * columnCount + cell.column];
@@ -3289,7 +3518,11 @@ export class WorkflowOffice {
   }
 
   #loadBackground() {
-    if (typeof Image === 'undefined') return;
+    if (typeof Image === 'undefined') {
+      this.backgroundSettled = true;
+      this.#assetsDidSettle();
+      return;
+    }
     const image = new Image();
     image.onload = () => {
       if (image.naturalWidth === OFFICE_WIDTH && image.naturalHeight === OFFICE_HEIGHT) {
@@ -3297,85 +3530,76 @@ export class WorkflowOffice {
       } else {
         this.backgroundImage = null;
       }
+      this.backgroundSettled = true;
+      this.#assetsDidSettle();
       this.draw(performance.now());
     };
     image.onerror = () => {
       this.backgroundImage = null;
+      this.backgroundSettled = true;
+      this.#assetsDidSettle();
+      this.draw(performance.now());
     };
     image.src = '/office-background.png';
   }
 
   #loadRobotSprite() {
-    if (typeof Image === 'undefined') return;
-    const assets = new Map();
-    let failed = false;
-    for (const specification of ROBOT_SPRITE_ASSETS) {
+    this.#loadRobotSpriteAsset('robot-idle-sprites.png').finally(() => {
+      this.robotSpriteSettled = true;
+      this.robotSprite ||= { assets: this.robotSpriteAssets };
+      this.#assetsDidSettle();
+      this.draw(performance.now());
+    });
+  }
+
+  #assetsDidSettle() {
+    if (this.#assetsReady()) this.#loop();
+  }
+
+  #loadRobotSpriteAsset(asset) {
+    const specification = ROBOT_SPRITE_ASSETS.find((entry) => entry.asset === asset);
+    if (!specification) return Promise.resolve(null);
+    const existing = this.robotSpritePromises.get(asset);
+    if (existing) return existing;
+    const promise = new Promise((resolve) => {
+      if (typeof Image === 'undefined') {
+        resolve(null);
+        return;
+      }
       const image = new Image();
-      image.onload = () => {
-        try {
-          const width = image.naturalWidth;
-          const height = image.naturalHeight;
-          if (
-            width !== specification.columns * ROBOT_CELL_WIDTH
-            || height !== ROBOT_SHEET_HEIGHT
-            || failed
-          ) return;
-          const analysisCanvas =
-            typeof OffscreenCanvas === 'function'
-              ? new OffscreenCanvas(width, height)
-              : globalThis.document?.createElement('canvas');
-          if (!analysisCanvas) return;
-          analysisCanvas.width = width;
-          analysisCanvas.height = height;
-          const analysisContext = analysisCanvas.getContext('2d');
-          if (!analysisContext) return;
-          analysisContext.drawImage(image, 0, 0);
-          const imageData = analysisContext.getImageData(
-            0,
-            0,
-            analysisCanvas.width,
-            analysisCanvas.height,
-          );
-          const bounds = visibleSpriteBounds(
-            imageData,
-            specification.columns,
-            ROBOT_ROW_COUNT,
-          );
-          const bodyBounds = robotBodySpriteBounds(
-            imageData,
-            specification.columns,
-            ROBOT_ROW_COUNT,
-          );
-          if (
-            bounds.every((bound) => bound === null)
-            || bodyBounds.every((bound) => bound === null)
-          ) return;
-          assets.set(specification.asset, {
+      let settled = false;
+      const finish = (loaded) => {
+        if (settled) return;
+        settled = true;
+        if (loaded) {
+          const bounds = robotFallbackBoundsFor(specification);
+          this.robotSpriteAssets.set(asset, {
             image,
-            imageData,
+            imageData: null,
             bounds,
-            bodyBounds,
-            width,
-            height,
+            bodyBounds: bounds,
+            width: specification.columns * ROBOT_CELL_WIDTH,
+            height: ROBOT_SHEET_HEIGHT,
             columns: specification.columns,
             cellWidth: ROBOT_CELL_WIDTH,
             cellHeight: ROBOT_CELL_HEIGHT,
           });
-          if (assets.size === ROBOT_SPRITE_ASSETS.length) {
-            this.robotSprite = { assets };
-            this.draw(performance.now());
-          }
-        } catch {
-          failed = true;
-          this.robotSprite = null;
+          this.robotSprite ||= { assets: this.robotSpriteAssets };
+          this.draw(performance.now());
+          resolve(this.robotSpriteAssets.get(asset));
+          return;
         }
+        resolve(null);
       };
-      image.onerror = () => {
-        failed = true;
-        this.robotSprite = null;
-      };
-      image.src = `/${specification.asset}`;
-    }
+      image.onload = () => finish(
+        image.naturalWidth === specification.columns * ROBOT_CELL_WIDTH
+        && image.naturalHeight === ROBOT_SHEET_HEIGHT,
+      );
+      image.onerror = () => finish(false);
+      image.src = `/${asset}`;
+    });
+    this.robotSpritePromises.set(asset, promise);
+    return promise;
   }
 
   #drawHologramScan(destination, progress, role) {
