@@ -9,6 +9,7 @@
     "url": "https://github.com/UtopikPrompt/aro-canvas-for-copilot.git"
   },
   "scripts": {
+    "test": "node --test",
     "install-workspace": "node scripts/install-workspace.mjs",
     "sync:robot-sprites": "node scripts/sync-robot-sprites.mjs",
     "sync:robot-sprites:check": "node scripts/sync-robot-sprites.mjs --check",
