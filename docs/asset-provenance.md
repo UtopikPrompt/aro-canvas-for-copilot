@@ -5,6 +5,20 @@ repository. It was checked on 2026-12-23. `UNKNOWN` means the repository does
 not establish the requested origin or license; it is not a claim that the asset
 is unlicensed.
 
+## Prompt-generated assets
+
+The repository owner/user confirms that they authored the prompts for
+prompt-generated assets. The prompt history is UNKNOWN; the generator or
+service, including its applicable terms, is UNKNOWN; and whether prompts or
+outputs incorporated third-party or reference material is UNKNOWN unless
+separately evidenced.
+
+This authorship attestation is not a claim that any prompt, output, or asset is
+free from third-party or reference material. No copyright, ownership, license,
+permission, or clearance is claimed beyond the repository owner/user's
+confirmed prompt authorship, and the repository license does not expand that
+claim.
+
 ## Repository license declaration
 
 `LICENSE` declares the MIT License, and `plugin.json` identifies the plugin
