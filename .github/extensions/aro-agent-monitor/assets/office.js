@@ -477,6 +477,7 @@ export const ROBOT_ACTION_FRAME_SEQUENCES = Object.freeze({
   assess: Object.freeze([64, 65, 66, 67, 68, 69]),
 });
 export const ACTION_LABEL_DURATION_MS = 5_000;
+export const COORDINATOR_CARD_ACTIVITY_LIMIT = 3;
 export const CHARACTER_RENDER_MODE = Object.freeze({
   TASK_EXECUTING: 'TASK_EXECUTING',
   CHARACTER_WALKING: 'CHARACTER_WALKING',
@@ -2419,6 +2420,20 @@ function isGenericActivityText(value) {
   return /^(?:working|waiting|idle|running|completed|failed|cancelled|thinking|approved|attention needed|departing|local coordinator|using tool|finished agent)$/i.test(value);
 }
 
+function compactCoordinatorCardEntries(entries) {
+  const seen = new Set();
+  const compact = [];
+  for (let index = entries.length - 1; index >= 0; index -= 1) {
+    const entry = entries[index];
+    const normalized = normalizeActivityText(entry.text);
+    if (!normalized || seen.has(normalized)) continue;
+    seen.add(normalized);
+    compact.push(entry);
+    if (compact.length === COORDINATOR_CARD_ACTIVITY_LIMIT) break;
+  }
+  return compact.reverse();
+}
+
 export function agentCardSummary(agent) {
   if (!agent) return Object.freeze({ task: '', detail: '', entries: [] });
   const task = officeDisplayText(agent.task);
@@ -2435,10 +2450,13 @@ export function agentCardSummary(agent) {
     || history.some((entry) => normalizeActivityText(entry.text).includes(normalizedDetail));
   // An unfinished row that only restates the task adds nothing to the card;
   // completed rows stay because their checkmark records progress.
-  const entries = history.filter((entry) =>
+  const detailedEntries = history.filter((entry) =>
     entry.completed === true
     || !normalizedTask
     || normalizeActivityText(entry.text) !== normalizedTask);
+  const entries = agent.role === 'coordinator'
+    ? compactCoordinatorCardEntries(detailedEntries)
+    : detailedEntries;
   return Object.freeze({
     task,
     detail: repeatsTaskOrActivity ? '' : detail,

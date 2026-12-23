@@ -124,8 +124,14 @@ function render(snapshot) {
   function appendAgentNode(parent, node) {
     const { agent } = node;
     const item = document.createElement('li');
-    item.className = 'agent-tree-node';
+    item.className = `agent-tree-node agent-tree-${
+      node.level > 0 ? 'child' : 'root'
+    }`;
     item.dataset.treeLevel = String(node.level);
+    if (node.parent?.agent?.agentId) {
+      item.dataset.parentAgentId = node.parent.agent.agentId;
+    }
+    if (node.children.length) item.classList.add('agent-tree-parent');
     const card = document.createElement('div');
     card.className = 'agent-card';
     card.tabIndex = 0;
@@ -229,7 +235,7 @@ function render(snapshot) {
   for (const root of hierarchy.roots) appendAgentNode(list, root);
   if (hierarchy.unlinked.length) {
     const unlinkedItem = document.createElement('li');
-    unlinkedItem.className = 'agent-tree-node agent-tree-unlinked-root';
+    unlinkedItem.className = 'agent-tree-node agent-tree-root agent-tree-unlinked-root';
     unlinkedItem.dataset.treeLevel = '0';
     const heading = document.createElement('h3');
     heading.id = 'unlinked-agents-heading';

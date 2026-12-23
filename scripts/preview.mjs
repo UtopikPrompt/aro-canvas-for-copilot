@@ -53,6 +53,7 @@ function statusStep(agent, extra = {}) {
     weight: 1,
     data: {
       agentId: agent.agentId,
+      parentAgentId: 'aro-coordinator',
       name: agent.agentDisplayName,
       status: 'running',
       role: 'specialist',
@@ -173,6 +174,7 @@ export const previewScenario = Object.freeze([
     weight: 1,
     data: {
       agentId: judge.agentId,
+      parentAgentId: 'aro-coordinator',
       name: judge.agentDisplayName,
       status: 'running',
       role: 'judge',
@@ -308,6 +310,9 @@ export const previewScenarios = Object.freeze({
         weight: 1,
         data: {
           agentId,
+          ...(agentId === 'aro-coordinator'
+            ? {}
+            : { parentAgentId: 'aro-coordinator' }),
           name: agentId === 'aro-coordinator' ? 'Aro' : `Idle Agent ${index}`,
           status: 'idle',
           role: agentId === 'aro-coordinator' ? 'coordinator' : 'specialist',

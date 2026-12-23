@@ -46,6 +46,9 @@ test('preview seeds the coordinator and follows the bounded session scenario', a
       const agent = snapshot.agents.find((item) => item.agentId === id);
       assert.equal(agent.source, 'session-event');
       assert.equal(agent.status, 'completed');
+      if (id !== 'aro-coordinator') {
+        assert.equal(agent.parentAgentId, 'aro-coordinator');
+      }
     }
     assert.equal(
       snapshot.agents.find((agent) => agent.agentId === 'security-auditor-01').status,
@@ -101,6 +104,11 @@ test('preview scenario has distinct stages, models, failure, and judge review', 
   assert.deepEqual(
     statusSteps.filter(({ data }) => data.domain).map(({ data }) => data.domain),
     ['Architecture', 'Code', 'Research', 'Security'],
+  );
+  assert.ok(
+    statusSteps
+      .filter(({ data }) => data.role === 'specialist' || data.role === 'judge')
+      .every(({ data }) => data.parentAgentId === 'aro-coordinator'),
   );
 
   const failed = previewScenario.find((step) => step.type === 'subagent.failed');

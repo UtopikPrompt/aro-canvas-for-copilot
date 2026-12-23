@@ -687,13 +687,16 @@ function directSubagentIdentity(event) {
 
 function eventParentAgentId(event, agentId) {
   const data = event?.data ?? {};
-  const explicitParentAgentId =
-    typeof data.parentAgentId === 'string'
-      ? data.parentAgentId.trim()
-      : typeof event?.parentAgentId === 'string'
-        ? event.parentAgentId.trim()
-        : '';
-  if (explicitParentAgentId) return explicitParentAgentId;
+  const explicitParentAgentId = [
+    data.parentAgentId,
+    data.parent_agent_id,
+    event?.parentAgentId,
+    event?.parent_agent_id,
+  ].find((value) => typeof value === 'string' && value.trim());
+  if (typeof explicitParentAgentId === 'string') {
+    const cleaned = explicitParentAgentId.trim();
+    if (cleaned && cleaned !== agentId) return cleaned;
+  }
   const eventAgentId =
     typeof event?.agentId === 'string' ? event.agentId.trim() : '';
   return eventAgentId && eventAgentId !== agentId ? eventAgentId : undefined;
@@ -818,6 +821,7 @@ export function validateStatusInput(input) {
 
   const knownKeys = new Set([
     'agentId',
+    'parentAgentId',
     'name',
     'status',
     'task',
@@ -835,6 +839,15 @@ export function validateStatusInput(input) {
   if (!/^[A-Za-z0-9._:-]+$/.test(agentId)) {
     throw new ValidationError('agentId contains unsupported characters.');
   }
+  const parentAgentId = input.parentAgentId === undefined
+    ? undefined
+    : cleanString(input.parentAgentId, 'parentAgentId', 128, { required: true });
+  if (parentAgentId && !/^[A-Za-z0-9._:-]+$/.test(parentAgentId)) {
+    throw new ValidationError('parentAgentId contains unsupported characters.');
+  }
+  if (parentAgentId === agentId) {
+    throw new ValidationError('parentAgentId must identify a different agent.');
+  }
   if (!allowedStatuses.has(input.status)) {
     throw new ValidationError('status must be running, idle, completed, failed, or cancelled.');
   }
@@ -850,12 +863,13 @@ export function validateStatusInput(input) {
 
   return {
     agentId,
+    ...(parentAgentId ? { parentAgentId } : {}),
     name: cleanString(input.name, 'name', 120, { required: true }),
     status: input.status,
     task: cleanActivityString(input.task, 'task', 500),
     model: cleanString(input.model, 'model', 160),
     detail: cleanActivityString(input.detail, 'detail', 500),
-    role: input.role ?? inferAgentRole(input),
+    role: input.role ?? inferAgentRole({ ...input, parentAgentId }),
     stage: input.stage ?? deriveAgentStage(input.status),
     domain: input.domain ?? inferAgentDomain(input),
   };
@@ -976,7 +990,15 @@ export class AgentMonitor {
             !hasChildSpecificIdentity
             || eventAgentId === agentId
           )
-        ) return;
+        ) {
+          const parentAgentId = coordinatorEvent
+            ? undefined
+            : this.#rememberSubagent(event, agentId);
+          if (parentAgentId && parentAgentId !== existing.parentAgentId) {
+            this.#setAgent({ ...existing, parentAgentId });
+          }
+          return;
+        }
         const parentAgentId = coordinatorEvent
           ? undefined
           : this.#rememberSubagent(event, agentId);
@@ -1017,8 +1039,8 @@ export class AgentMonitor {
             ? 'session-event'
             : existing?.source || 'session-event',
           startedAt: event.timestamp || new Date().toISOString(),
-          ...(existing?.parentAgentId || parentAgentId
-            ? { parentAgentId: existing?.parentAgentId || parentAgentId }
+          ...(parentAgentId || existing?.parentAgentId
+            ? { parentAgentId: parentAgentId || existing?.parentAgentId }
             : {}),
         });
       });
@@ -1117,8 +1139,8 @@ export class AgentMonitor {
               ? 'session-event'
               : existing?.source || 'session-event',
             completedAt: event.timestamp || new Date().toISOString(),
-            ...(existing?.parentAgentId || parentAgentId
-              ? { parentAgentId: existing?.parentAgentId || parentAgentId }
+            ...(parentAgentId || existing?.parentAgentId
+              ? { parentAgentId: parentAgentId || existing?.parentAgentId }
               : {}),
           });
         });
@@ -1189,8 +1211,8 @@ export class AgentMonitor {
             existing?.status === 'completed' || existing?.status === 'failed'
               ? existing.completedAt
               : undefined,
-          ...(isSubagent && (existing?.parentAgentId || parentAgentId)
-            ? { parentAgentId: existing?.parentAgentId || parentAgentId }
+          ...(isSubagent && (parentAgentId || existing?.parentAgentId)
+            ? { parentAgentId: parentAgentId || existing?.parentAgentId }
             : {}),
         });
       };
@@ -1322,7 +1344,20 @@ export class AgentMonitor {
   }
 
   #rememberSubagent(event, agentId) {
-    const parentAgentId = eventParentAgentId(event, agentId);
+    const explicitParentAgentId = eventParentAgentId(event, agentId);
+    const existingParentAgentId =
+      typeof this.agents.get(agentId)?.parentAgentId === 'string'
+        ? this.agents.get(agentId).parentAgentId.trim()
+        : '';
+    const coordinatorId = this.#coordinatorAgentId();
+    const parentAgentId = [
+      explicitParentAgentId,
+      existingParentAgentId,
+      coordinatorId,
+    ].find((candidate) =>
+      typeof candidate === 'string'
+      && candidate
+      && candidate !== agentId);
     this.subagentChildren.add(agentId);
     this.subagentAliases.set(agentId, agentId);
     for (const candidate of subagentIdentityCandidates(event)) {
@@ -1334,7 +1369,7 @@ export class AgentMonitor {
         this.subagentAliases.set(candidate, agentId);
       }
     }
-    return parentAgentId || undefined;
+    return parentAgentId;
   }
 
   #resolveToolAgentIdentity(event) {

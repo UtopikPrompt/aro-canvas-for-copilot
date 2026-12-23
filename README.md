@@ -4,7 +4,13 @@
 turns live session activity into an animated isometric workflow office, so you
 can follow who is working, on what, and how it is going.
 
-<!-- TODO: Add a screenshot or demo GIF of the workflow office here (e.g. docs/media/aro-agent-monitor.gif) and replace this comment with the image. -->
+![Aro Agent Monitor populated with twelve agents across varied statuses and overflow work positions](docs/media/aro-agent-monitor-capacity.png)
+
+![Animated Aro Agent Monitor capacity and navigation demo](docs/media/aro-agent-monitor-capacity.gif)
+
+The captures use the local, synthetic UI simulator to show twelve agents across
+the office's six primary work stations, overflow placement, mixed running,
+idle, completed, failed, and cancelled states, and agent-card navigation.
 
 ## Highlights
 

@@ -115,6 +115,7 @@ import {
   agentChatOpacity,
   agentChatText,
   agentCardSummary,
+  COORDINATOR_CARD_ACTIVITY_LIMIT,
   agentLabelSecondaryText,
   characterFeetAnchorFor,
   wrapChatLines,
@@ -258,6 +259,24 @@ test('validates and normalizes agent status reports', () => {
       domain: 'Code',
     },
   );
+  assert.equal(
+    validateStatusInput({
+      agentId: 'child:42',
+      parentAgentId: 'aro',
+      name: 'Implementation Specialist',
+      status: 'running',
+    }).parentAgentId,
+    'aro',
+  );
+  assert.throws(
+    () => validateStatusInput({
+      agentId: 'child:42',
+      parentAgentId: 'child:42',
+      name: 'Implementation Specialist',
+      status: 'running',
+    }),
+    /must identify a different agent/,
+  );
   assert.throws(
     () => validateStatusInput({ agentId: '<script>', name: 'Agent', status: 'running' }),
     ValidationError,
@@ -294,6 +313,8 @@ test('canonical clean-activity implementation matches workspace mirrors', async 
     mirrorIndex,
     canonicalUiState,
     mirrorUiState,
+    canonicalExtension,
+    mirrorExtension,
   ] =
     await Promise.all([
       readFile(
@@ -359,6 +380,14 @@ test('canonical clean-activity implementation matches workspace mirrors', async 
         new URL('../.github/extensions/aro-agent-monitor/assets/ui-state.js', import.meta.url),
         'utf8',
       ),
+      readFile(
+        new URL('../com.github.copilot/extensions/aro-agent-monitor/extension.json', import.meta.url),
+        'utf8',
+      ),
+      readFile(
+        new URL('../.github/extensions/aro-agent-monitor/extension.json', import.meta.url),
+        'utf8',
+      ),
     ]);
 
   assert.equal(mirrorMonitor, canonicalMonitor);
@@ -367,6 +396,7 @@ test('canonical clean-activity implementation matches workspace mirrors', async 
   assert.equal(mirrorStyles, canonicalStyles);
   assert.equal(mirrorIndex, canonicalIndex);
   assert.equal(mirrorUiState, canonicalUiState);
+  assert.equal(mirrorExtension, canonicalExtension);
 });
 
 test('agent domains use the exact ordered ten-domain allowlist', () => {
@@ -1090,7 +1120,7 @@ test('real session events flow from idle monitor state through API dispatch move
   assert.equal(linked.task, 'Dispatching Aro · Implementation Specialist');
   assert.equal(parentless.status, 'running');
   assert.equal(parentless.stage, 'dispatch');
-  assert.equal(parentless.parentAgentId, undefined);
+  assert.equal(parentless.parentAgentId, 'aro');
 
   const office = createLifecycleOffice(t);
   const applyBrowserState = async () => {
@@ -1167,9 +1197,9 @@ test('real session events flow from idle monitor state through API dispatch move
     ({ agentId }) => agentId === 'parentless-research-child',
   );
   assert.equal(parentlessActive.stage, 'running');
-  assert.equal(parentlessActive.parentAgentId, undefined);
+  assert.equal(parentlessActive.parentAgentId, 'aro');
   assert.equal(parentlessRecord.actionKind, 'search');
-  assert.equal(parentlessRecord.movement.phase, 'tool-outbound');
+  assert.equal(parentlessRecord.movement.phase, 'parent-follow');
 
   handlers.get('session.completed')({
     eventType: 'session.completed',
@@ -1845,7 +1875,7 @@ test('parent-called subagents keep their parent record and parallel aliases sepa
   );
   assert.equal(
     agents.find(({ agentId }) => agentId === 'direct-child').parentAgentId,
-    undefined,
+    'aro',
   );
   assert.ok(!Object.hasOwn(monitor, 'activeSubagentId'));
   assert.equal(
@@ -2972,6 +3002,115 @@ test('agent selection remains valid while all statuses stay visible', () => {
   assert.equal(visibleSelection('missing-agent', agents), '');
 });
 
+test('real-shaped monitor data keeps the coordinator compact and exposes child hierarchy', async () => {
+  const monitor = new AgentMonitor();
+  const handlers = new Map();
+  monitor.seedCoordinator();
+  monitor.attachSession({
+    on(type, handler) {
+      handlers.set(type, handler);
+      return () => {};
+    },
+  });
+  try {
+    handlers.get('subagent.started')({
+      eventType: 'subagent.started',
+      agentId: 'implementation-specialist',
+      data: {
+        agentDisplayName: 'Aro · Implementation Specialist',
+        agentDescription: 'Implement the monitor hierarchy fix',
+        model: 'GPT-5.2-Codex',
+      },
+    });
+
+    const completeTool = (agentId, toolCallId, toolName, detail) => {
+      handlers.get('tool.execution_start')({
+        eventType: 'tool.execution_start',
+        agentId,
+        data: { toolCallId, toolName, detail },
+      });
+      handlers.get('tool.execution_complete')({
+        eventType: 'tool.execution_complete',
+        agentId,
+        data: {
+          toolCallId,
+          toolName,
+          detail,
+          success: true,
+        },
+      });
+    };
+    for (const [toolCallId, toolName, detail] of [
+      ['child-read-events', 'view', 'Read event model'],
+      ['child-search-parent', 'rg', 'Search parent propagation'],
+      ['child-read-css', 'view', 'Inspect hierarchy styles'],
+      ['child-edit-monitor', 'apply_patch', 'Update monitor and card rendering'],
+      ['child-lint', 'powershell', 'npm run lint'],
+    ]) {
+      completeTool('implementation-specialist', toolCallId, toolName, detail);
+    }
+    for (const [toolCallId, toolName, detail] of [
+      ['aro-search', 'rg', 'Search hierarchy precedent'],
+      ['aro-edit', 'apply_patch', 'Edit monitor hierarchy'],
+      ['aro-read-styles', 'view', 'Read coordinator styles'],
+      ['aro-read-policy-1', 'view', 'Read coordinator policy'],
+      ['aro-read-policy-2', 'view', 'Read coordinator policy'],
+      ['aro-lint', 'powershell', 'npm run lint'],
+    ]) {
+      completeTool('aro', toolCallId, toolName, detail);
+    }
+
+    const agents = monitor.snapshot().agents;
+    const coordinator = agents.find(({ agentId }) => agentId === 'aro');
+    const specialist = agents.find(
+      ({ agentId }) => agentId === 'implementation-specialist',
+    );
+    assert.equal(specialist.parentAgentId, coordinator.agentId);
+    const hierarchy = agentHierarchy(agents);
+    assert.deepEqual(hierarchy.roots.map(({ agent }) => agent.agentId), ['aro']);
+    assert.deepEqual(
+      hierarchy.roots[0].children.map(({ agent, level }) => [agent.agentId, level]),
+      [['implementation-specialist', 1]],
+    );
+    assert.equal(hierarchy.roots[0].children[0].parent, hierarchy.roots[0]);
+
+    const coordinatorSummary = agentCardSummary(coordinator);
+    assert.equal(coordinator.activityHistory.length, 6);
+    assert.equal(coordinatorSummary.entries.length, COORDINATOR_CARD_ACTIVITY_LIMIT);
+    assert.deepEqual(
+      coordinatorSummary.entries.map(({ text }) => text),
+      [
+        'Read coordinator styles',
+        'Read coordinator policy',
+        'Running command — npm run lint',
+      ],
+    );
+    const specialistSummary = agentCardSummary(specialist);
+    assert.equal(specialist.activityHistory.length, 6);
+    assert.equal(specialistSummary.entries.length, specialist.activityHistory.length);
+
+    const [app, styles] = await Promise.all([
+      readFile(
+        new URL('../com.github.copilot/extensions/aro-agent-monitor/assets/app.js', import.meta.url),
+        'utf8',
+      ),
+      readFile(
+        new URL('../com.github.copilot/extensions/aro-agent-monitor/assets/styles.css', import.meta.url),
+        'utf8',
+      ),
+    ]);
+    assert.match(app, /node\.level > 0 \? 'child' : 'root'/);
+    assert.match(
+      app,
+      /item\.dataset\.parentAgentId = node\.parent\.agent\.agentId/,
+    );
+    assert.match(styles, /\.agent-children > \.agent-tree-child::before/);
+    assert.match(styles, /Highlight 64%, GrayText/);
+  } finally {
+    monitor.close();
+  }
+});
+
 test('agent hierarchy recursively nests root, child, and grandchild by parentAgentId', async () => {
   const [app, styles] = await Promise.all([
     readFile(
@@ -3007,7 +3146,7 @@ test('agent hierarchy recursively nests root, child, and grandchild by parentAge
   assert.deepEqual(hierarchy.unlinked, []);
   assert.match(app, /for \(const child of node\.children\) appendAgentNode\(children, child\)/);
   assert.match(styles, /\.agent-children::before/);
-  assert.match(styles, /\.agent-children > \.agent-tree-node::before/);
+  assert.match(styles, /\.agent-children > \.agent-tree-child::before/);
 });
 
 test('agent hierarchy keeps missing-parent agents under an Unlinked agents root', async () => {
@@ -7447,6 +7586,7 @@ test('extension declaration actions are bound to extension runtime handlers', as
     declaration.canvases[0].actions.find(
       (action) => action.name === 'update_agent_status',
     ).inputSchema.properties;
+  assert.equal(properties.parentAgentId.maxLength, 128);
   assert.deepEqual(properties.role.enum, ['coordinator', 'judge', 'specialist']);
   assert.deepEqual(properties.stage.enum, [
     'route',

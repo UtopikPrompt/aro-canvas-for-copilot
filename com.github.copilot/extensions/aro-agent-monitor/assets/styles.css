@@ -253,29 +253,31 @@ h2 {
   position: relative;
   display: grid;
   gap: 0.75rem;
-  margin: 0.85rem 0 0 0.65rem;
-  padding: 0 0 0 1.2rem;
+  margin: 0.85rem 0 0 0.75rem;
+  padding: 0 0 0 1.4rem;
   list-style: none;
 }
 
 .agent-children::before {
   position: absolute;
-  inset: -0.85rem auto 1.4rem 0;
-  border-left: 2px solid color-mix(in srgb, GrayText 48%, transparent);
+  inset: -0.85rem auto 1.4rem 0.1rem;
+  border-left: 2px solid color-mix(in srgb, Highlight 64%, GrayText);
   content: "";
+  pointer-events: none;
 }
 
-.agent-children > .agent-tree-node {
+.agent-children > .agent-tree-child {
   position: relative;
 }
 
-.agent-children > .agent-tree-node::before {
+.agent-children > .agent-tree-child::before {
   position: absolute;
-  left: -1.2rem;
+  left: -1.3rem;
   top: 1.35rem;
-  width: 1.2rem;
-  border-top: 2px solid color-mix(in srgb, GrayText 48%, transparent);
+  width: 1.3rem;
+  border-top: 2px solid color-mix(in srgb, Highlight 64%, GrayText);
   content: "";
+  pointer-events: none;
 }
 
 .agent-tree-root-label {
@@ -494,11 +496,11 @@ summary {
   }
 
   .agent-children {
-    margin-left: 0.35rem;
-    padding-left: 0.9rem;
+    margin-left: 0.4rem;
+    padding-left: 1rem;
   }
 
-  .agent-children > .agent-tree-node::before {
+  .agent-children > .agent-tree-child::before {
     left: -0.9rem;
     width: 0.9rem;
   }
