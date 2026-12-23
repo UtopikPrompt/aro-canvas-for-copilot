@@ -27,8 +27,29 @@ export function visibleSelection(selectedAgentId, visibleAgents) {
     : '';
 }
 
+export function normalizeAgentHierarchy(agents) {
+  const records = Array.isArray(agents) ? agents : [];
+  const coordinator = records.find((agent) =>
+    typeof agent?.agentId === 'string'
+    && agent.agentId.trim().toLowerCase() === 'aro');
+  const coordinatorId = coordinator?.agentId;
+  if (!coordinatorId) return records;
+
+  return records.map((agent) => {
+    if (agent === coordinator || agent?.agentId === coordinatorId) {
+      const normalized = { ...agent, role: 'coordinator' };
+      delete normalized.parentAgentId;
+      return normalized;
+    }
+
+    return agent?.role === 'specialist' || agent?.role === 'judge'
+      ? { ...agent, parentAgentId: coordinatorId }
+      : agent;
+  });
+}
+
 export function agentHierarchy(agents) {
-  const nodes = (Array.isArray(agents) ? agents : []).map((agent) => ({
+  const nodes = normalizeAgentHierarchy(agents).map((agent) => ({
     agent,
     children: [],
     level: 0,

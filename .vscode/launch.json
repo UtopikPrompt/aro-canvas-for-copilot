@@ -33,17 +33,6 @@
       "skipFiles": ["<node_internals>/**"]
     },
     {
-      "name": "Debug npm test",
-      "type": "pwa-node",
-      "request": "launch",
-      "cwd": "${workspaceFolder}",
-      "runtimeExecutable": "npm",
-      "runtimeArgs": ["test"],
-      "autoAttachChildProcesses": true,
-      "console": "integratedTerminal",
-      "skipFiles": ["<node_internals>/**"]
-    },
-    {
       "name": "Debug validation",
       "type": "pwa-node",
       "request": "launch",

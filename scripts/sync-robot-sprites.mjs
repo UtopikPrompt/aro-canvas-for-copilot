@@ -16,7 +16,6 @@ const ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const MANIFEST_PATH = resolve(ROOT, 'scripts/robot-sprite-provenance.json');
 const CANONICAL_ROOTS = Object.freeze([
   'com.github.copilot/extensions/aro-agent-monitor/assets',
-  '.github/extensions/aro-agent-monitor/assets',
 ]);
 const REFERENCE_ROOT = resolve(ROOT, CANONICAL_ROOTS[0]);
 const PNG_SIGNATURE = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);

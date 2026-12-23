@@ -105,6 +105,31 @@ export function normalizeAgentName(value, fallback = 'Agent') {
     .slice(0, 120) || fallback;
 }
 
+export function normalizeAgentHierarchy(agents, { subagentIds = new Set() } = {}) {
+  const records = Array.isArray(agents) ? agents : [];
+  const coordinator = records.find((agent) =>
+    typeof agent?.agentId === 'string'
+    && agent.agentId.trim().toLowerCase() === 'aro');
+  const coordinatorId = coordinator?.agentId;
+  if (!coordinatorId) return records;
+
+  return records.map((agent) => {
+    if (agent === coordinator || agent?.agentId === coordinatorId) {
+      const normalized = { ...agent, role: 'coordinator' };
+      delete normalized.parentAgentId;
+      return normalized;
+    }
+
+    const isSubagent =
+      subagentIds.has(agent?.agentId)
+      || agent?.role === 'specialist'
+      || agent?.role === 'judge';
+    return isSubagent
+      ? { ...agent, parentAgentId: coordinatorId }
+      : agent;
+  });
+}
+
 export function deriveAgentStage(status) {
   if (status === 'running') return 'running';
   if (status === 'completed') return 'done';
@@ -1248,7 +1273,10 @@ export class AgentMonitor {
       if (terminalAgentExpired(agent, now)) this.agents.delete(agentId);
     }
     const rank = (status) => (status === 'running' ? 0 : status === 'idle' ? 1 : 2);
-    const agents = [...this.agents.values()].sort(
+    const agents = normalizeAgentHierarchy(
+      [...this.agents.values()],
+      { subagentIds: this.subagentChildren },
+    ).sort(
       (left, right) =>
         rank(left.status) - rank(right.status) ||
         (right.updatedAt || '').localeCompare(left.updatedAt || ''),

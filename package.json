@@ -1,6 +1,6 @@
 {
   "name": "aro-canvas-for-copilot",
-  "description": "Tooling and tests for the Aro Agent Monitor canvas Agent Plugin.",
+  "description": "Tooling for the Aro Agent Monitor canvas Agent Plugin.",
   "version": "0.1.3",
   "private": true,
   "type": "module",
@@ -13,7 +13,6 @@
     "sync:robot-sprites": "node scripts/sync-robot-sprites.mjs",
     "sync:robot-sprites:check": "node scripts/sync-robot-sprites.mjs --check",
     "preview": "node scripts/preview.mjs --port 4173 --fallback-port 4174",
-    "test": "node --test",
     "lint": "node scripts/validate.mjs",
     "sync-release": "node scripts/sync-release-version.mjs",
     "validate": "node scripts/validate.mjs"

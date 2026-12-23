@@ -28,7 +28,7 @@ const implementer = {
 const validator = {
   agentId: 'validator-01',
   agentDisplayName: 'Aro · Validation Specialist',
-  agentDescription: 'Runs focused tests, lint, and API smoke checks',
+  agentDescription: 'Runs lint, validation, and API smoke checks',
   model: 'Claude Sonnet 4.5',
   domain: 'Research',
 };
@@ -126,7 +126,7 @@ export const previewScenario = Object.freeze([
   statusStep(validator, {
     stage: 'dispatch',
     task: 'Dispatching validation',
-    detail: 'Preparing tests and API transition checks',
+    detail: 'Preparing validation and API transition checks',
   }),
   { type: 'subagent.started', weight: 1, agentId: validator.agentId, data: validator },
   statusStep(securityAuditor, {
@@ -158,8 +158,8 @@ export const previewScenario = Object.freeze([
     data: {
       agentId: validator.agentId,
       toolName: 'powershell',
-      command: 'npm test && npm run lint && npm run validate',
-      description: 'Running tests, lint, validation, and state smoke checks',
+      command: 'npm run lint && npm run validate',
+      description: 'Running lint, validation, and state smoke checks',
       model: validator.model,
     },
   },

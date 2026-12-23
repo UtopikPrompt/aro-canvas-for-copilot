@@ -7,6 +7,7 @@ import {
   explicitAgentModel,
   focusScrollBehavior,
   formatElapsed,
+  normalizeAgentHierarchy,
   visibleSelection,
 } from './ui-state.js';
 
@@ -86,7 +87,7 @@ function selectAgent(agentId, { focus = false } = {}) {
 }
 
 function render(snapshot) {
-  const allAgents = Array.isArray(snapshot.agents) ? snapshot.agents : [];
+  const allAgents = normalizeAgentHierarchy(snapshot.agents);
   const activeElement = document.activeElement;
   const focusWasInAgentList = list.contains(activeElement);
   const focusedAgentId =

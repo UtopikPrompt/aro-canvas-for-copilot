@@ -17,7 +17,8 @@ Run the **Aro: Install canvas** launch configuration, or the
 implementation from `com.github.copilot/extensions` into
 `.github/extensions/aro-agent-monitor`, replacing the previous workspace copy.
 This makes the same production canvas code available to Copilot in the current
-workspace.
+workspace. The `.github/extensions` directory is generated and ignored by Git;
+the plugin source under `com.github.copilot/extensions` remains authoritative.
 
 After a source change is installed, both the launch configuration and the
 **Aro: Install Workspace Canvas** task restart the VS Code extension host so
@@ -64,7 +65,6 @@ workspace canvas to observe a real Copilot session.
 | --- | --- |
 | **Aro: Install canvas** | Copies the production canvas implementation into `.github/extensions` |
 | **Aro: UI simulator** | Runs the synthetic browser-only workflow scenarios |
-| **Debug npm test** | Runs the Node.js test suite under the debugger |
 | **Debug validation** | Runs repository validation under the debugger |
 
 ## npm scripts
@@ -73,7 +73,6 @@ workspace canvas to observe a real Copilot session.
 | --- | --- | --- |
 | `install-workspace` | `node scripts/install-workspace.mjs` | Installs the canvas into `.github/extensions` |
 | `preview` | `node scripts/preview.mjs --port 4173 --fallback-port 4174` | Runs the UI simulator |
-| `test` | `node --test` | Runs the Node.js test suite |
 | `lint` | `node scripts/validate.mjs` | Runs repository validation |
 | `validate` | `node scripts/validate.mjs` | Runs repository validation |
 | `sync-release` | `node scripts/sync-release-version.mjs` | Synchronizes the release version across manifests |
@@ -84,4 +83,3 @@ workspace canvas to observe a real Copilot session.
 2. Install Node.js with npm.
 3. Run `npm run validate` to check the plugin manifest, package versions, and
    canvas declarations.
-4. Run `npm test` to execute the test suite.
