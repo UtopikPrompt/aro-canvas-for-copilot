@@ -86,3 +86,9 @@ Marketplace installation is the recommended way to get the canvas.
   and what the workflow office displays.
 - [Development](docs/development.md): workspace installation, npm scripts, the
   UI simulator, launch configurations, and developer setup.
+- [Asset provenance](docs/asset-provenance.md): verified origin evidence and
+  license status for repository artwork and captures.
+- [License](LICENSE): MIT license terms.
+- [Security policy](SECURITY.md): supported versions and how to report a
+  vulnerability privately.
+- [Code of Conduct](CODE_OF_CONDUCT.md): community standards and enforcement.
