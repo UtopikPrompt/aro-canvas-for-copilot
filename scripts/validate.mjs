@@ -9,7 +9,6 @@ const extensionRoot = "com.github.copilot/extensions";
 const canvasId = "aro-agent-monitor";
 const canvasIcon = "./icon.png";
 const pluginIcon = "./com.github.copilot/icon.png";
-const pluginSourcePath = "/";
 const pluginLogo = "assets/preview.png";
 const pluginLogoWidth = 1875;
 const pluginLogoHeight = 1500;
@@ -140,7 +139,6 @@ const allowedManifestKeys = new Set([
   "repository",
   "license",
   "keywords",
-  "source",
   "extensions",
 ]);
 
@@ -167,14 +165,6 @@ if (
   Array.isArray(manifest.extensions["com.github.copilot"])
 ) {
   failures.push("plugin.json must declare the com.github.copilot extension.");
-}
-if (
-  !manifest.source ||
-  typeof manifest.source !== "object" ||
-  Array.isArray(manifest.source) ||
-  manifest.source.path !== pluginSourcePath
-) {
-  failures.push(`plugin.json must set source.path to ${pluginSourcePath}.`);
 }
 if (manifest.extensions?.["com.github.copilot"]?.icon !== pluginIcon) {
   failures.push(`plugin.json must set the com.github.copilot icon to ${pluginIcon}.`);

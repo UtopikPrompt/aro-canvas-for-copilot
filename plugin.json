@@ -11,9 +11,6 @@
     "canvas",
     "monitor"
   ],
-  "source": {
-    "path": "/"
-  },
   "extensions": {
     "com.github.copilot": {
       "icon": "./com.github.copilot/icon.png",
