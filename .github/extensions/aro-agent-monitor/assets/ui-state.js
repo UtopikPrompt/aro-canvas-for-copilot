@@ -27,6 +27,65 @@ export function visibleSelection(selectedAgentId, visibleAgents) {
     : '';
 }
 
+export function agentHierarchy(agents) {
+  const nodes = (Array.isArray(agents) ? agents : []).map((agent) => ({
+    agent,
+    children: [],
+    level: 0,
+    orphan: false,
+    parent: null,
+    unlinked: false,
+  }));
+  const nodesById = new Map();
+  for (const node of nodes) {
+    const agentId = typeof node.agent?.agentId === 'string' ? node.agent.agentId : '';
+    if (agentId && !nodesById.has(agentId)) nodesById.set(agentId, node);
+  }
+
+  const roots = [];
+  const orphanRoots = [];
+  for (const node of nodes) {
+    const parentAgentId =
+      typeof node.agent?.parentAgentId === 'string' ? node.agent.parentAgentId.trim() : '';
+    if (!parentAgentId) {
+      roots.push(node);
+      continue;
+    }
+    const parent = nodesById.get(parentAgentId);
+    if (parent && parent !== node) {
+      node.parent = parent;
+      parent.children.push(node);
+    } else {
+      node.orphan = true;
+      orphanRoots.push(node);
+    }
+  }
+
+  const assigned = new Set();
+  function assign(node, level, unlinked) {
+    if (assigned.has(node)) return false;
+    assigned.add(node);
+    node.level = level;
+    node.unlinked = unlinked;
+    const children = [];
+    for (const child of node.children) {
+      if (assign(child, level + 1, unlinked)) children.push(child);
+    }
+    node.children = children;
+    return true;
+  }
+
+  const linkedRoots = roots.filter((root) => assign(root, 0, false));
+  const unlinkedRoots = [];
+  for (const node of [...orphanRoots, ...nodes]) {
+    if (assign(node, 1, true)) {
+      if (!node.orphan) node.orphan = true;
+      unlinkedRoots.push(node);
+    }
+  }
+  return { roots: linkedRoots, unlinked: unlinkedRoots };
+}
+
 export function explicitAgentModel(agent) {
   const model = agent?.model;
   return typeof model === 'string' && model.trim() ? model.trim() : '';

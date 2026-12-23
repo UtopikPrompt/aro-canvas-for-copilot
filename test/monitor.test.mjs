@@ -69,6 +69,8 @@ import {
   AGENT_PRESENCE_MIN_SCALE,
   AGENT_WORK_AREAS,
   COORDINATOR_STAND_POSITION,
+  COORDINATOR_INTERACTION_RADIUS,
+  COORDINATOR_INTERACTION_SLOTS,
   DISPATCH_INTERACTION_POINT,
   PERIPHERAL_DIAGNOSTIC_POINTS,
   DISPATCH_VISIT_DURATION_MS,
@@ -117,6 +119,8 @@ import {
   characterFeetAnchorFor,
   wrapChatLines,
   assignStationSlots,
+  allocateCoordinatorInteractionSlots,
+  coordinatorInteractionSlotFor,
   depthSortedAgents,
   depthBandForY,
   flowTimeline,
@@ -156,6 +160,7 @@ import {
 import {
   advanceUpdateOrder,
   agentElapsed,
+  agentHierarchy,
   EMPTY_UPDATE_ORDER,
   explicitAgentModel,
   focusScrollBehavior,
@@ -471,7 +476,7 @@ test('unknown domains use the bounded General fallback without moving coordinato
     for (const status of ['running', 'idle', 'completed', 'failed', 'cancelled']) {
       assert.deepEqual(agentPositionFor('coordinator', stage, 3, status), {
         x: 768,
-        y: 450,
+        y: 475,
         slot: 3,
       });
     }
@@ -1101,9 +1106,14 @@ test('real session events flow from idle monitor state through API dispatch move
   const parentlessRecord = office.agents.get('parentless-research-child');
   assert.equal(linkedRecord.movement.phase, 'dispatch-outbound');
   assert.equal(parentlessRecord.movement.phase, 'dispatch-outbound');
-  assert.deepEqual(
-    { x: linkedRecord.movement.target.x, y: linkedRecord.movement.target.y },
-    DISPATCH_INTERACTION_POINT,
+  assert.ok(
+    COORDINATOR_INTERACTION_SLOTS.some((slot) =>
+      slot.x === linkedRecord.movement.target.x
+      && slot.y === linkedRecord.movement.target.y),
+  );
+  assert.equal(
+    agentTargetsCollide(linkedRecord.movement.target, parentlessRecord.movement.target),
+    false,
   );
   const dispatchPosition = { x: linkedRecord.x, y: linkedRecord.y };
   office.draw(linkedRecord.movement.lastAdvancedAt + 40);
@@ -2962,6 +2972,124 @@ test('agent selection remains valid while all statuses stay visible', () => {
   assert.equal(visibleSelection('missing-agent', agents), '');
 });
 
+test('agent hierarchy recursively nests root, child, and grandchild by parentAgentId', async () => {
+  const [app, styles] = await Promise.all([
+    readFile(
+      new URL('../com.github.copilot/extensions/aro-agent-monitor/assets/app.js', import.meta.url),
+      'utf8',
+    ),
+    readFile(
+      new URL(
+        '../com.github.copilot/extensions/aro-agent-monitor/assets/styles.css',
+        import.meta.url,
+      ),
+      'utf8',
+    ),
+  ]);
+  const hierarchy = agentHierarchy([
+    { agentId: 'grandchild', name: 'Aro Review', parentAgentId: 'child' },
+    { agentId: 'independent', name: 'Independent', role: 'specialist' },
+    { agentId: 'child', name: 'Builder', parentAgentId: 'aro' },
+    { agentId: 'aro', name: 'Aro', role: 'coordinator' },
+  ]);
+
+  assert.deepEqual(hierarchy.roots.map(({ agent }) => agent.agentId), ['independent', 'aro']);
+  assert.deepEqual(hierarchy.roots.map(({ level }) => level), [0, 0]);
+  const aro = hierarchy.roots[1];
+  const child = aro.children[0];
+  const grandchild = child.children[0];
+  assert.equal(aro.agent.role, 'coordinator');
+  assert.equal(child.agent.agentId, 'child');
+  assert.equal(child.level, 1);
+  assert.equal(grandchild.agent.agentId, 'grandchild');
+  assert.equal(grandchild.level, 2);
+  assert.equal(grandchild.parent, child);
+  assert.deepEqual(hierarchy.unlinked, []);
+  assert.match(app, /for \(const child of node\.children\) appendAgentNode\(children, child\)/);
+  assert.match(styles, /\.agent-children::before/);
+  assert.match(styles, /\.agent-children > \.agent-tree-node::before/);
+});
+
+test('agent hierarchy keeps missing-parent agents under an Unlinked agents root', async () => {
+  const [app, styles] = await Promise.all([
+    readFile(
+      new URL('../com.github.copilot/extensions/aro-agent-monitor/assets/app.js', import.meta.url),
+      'utf8',
+    ),
+    readFile(
+      new URL(
+        '../com.github.copilot/extensions/aro-agent-monitor/assets/styles.css',
+        import.meta.url,
+      ),
+      'utf8',
+    ),
+  ]);
+  const hierarchy = agentHierarchy([
+    { agentId: 'orphan', name: 'Orphan', parentAgentId: 'missing-parent' },
+    { agentId: 'orphan-child', name: 'Orphan Child', parentAgentId: 'orphan' },
+    { agentId: 'root', name: 'Root' },
+  ]);
+
+  assert.deepEqual(hierarchy.roots.map(({ agent }) => agent.agentId), ['root']);
+  assert.equal(hierarchy.unlinked.length, 1);
+  assert.equal(hierarchy.unlinked[0].agent.agentId, 'orphan');
+  assert.equal(hierarchy.unlinked[0].orphan, true);
+  assert.equal(hierarchy.unlinked[0].level, 1);
+  assert.equal(hierarchy.unlinked[0].children[0].agent.agentId, 'orphan-child');
+  assert.equal(hierarchy.unlinked[0].children[0].level, 2);
+  assert.match(app, /heading\.textContent = 'Unlinked agents'/);
+  assert.match(app, /children\.setAttribute\('aria-labelledby', heading\.id\)/);
+  assert.doesNotMatch(app, /unlinkedItem\.(?:addEventListener|tabIndex|role)/);
+  assert.match(styles, /\.agent-tree-root-label/);
+});
+
+test('agent hierarchy keeps parentless agents as flat ordered level-zero roots', async () => {
+  const agents = [
+    { agentId: 'running', status: 'running' },
+    { agentId: 'idle', status: 'idle' },
+    { agentId: 'completed', status: 'completed' },
+  ];
+  const hierarchy = agentHierarchy(agents);
+  const [canonicalApp, mirrorApp, canonicalStyles, mirrorStyles] = await Promise.all([
+    readFile(
+      new URL('../com.github.copilot/extensions/aro-agent-monitor/assets/app.js', import.meta.url),
+      'utf8',
+    ),
+    readFile(
+      new URL('../.github/extensions/aro-agent-monitor/assets/app.js', import.meta.url),
+      'utf8',
+    ),
+    readFile(
+      new URL(
+        '../com.github.copilot/extensions/aro-agent-monitor/assets/styles.css',
+        import.meta.url,
+      ),
+      'utf8',
+    ),
+    readFile(
+      new URL('../.github/extensions/aro-agent-monitor/assets/styles.css', import.meta.url),
+      'utf8',
+    ),
+  ]);
+
+  assert.deepEqual(
+    hierarchy.roots.map(({ agent, children, level }) => [agent.agentId, children.length, level]),
+    [
+      ['running', 0, 0],
+      ['idle', 0, 0],
+      ['completed', 0, 0],
+    ],
+  );
+  assert.deepEqual(hierarchy.unlinked, []);
+  assert.match(canonicalApp, /card\.addEventListener\('click', \(\) => selectAgent\(agent\.agentId\)\)/);
+  assert.match(
+    canonicalApp,
+    /event\.key !== 'Enter' && event\.key !== ' '/,
+  );
+  assert.equal(mirrorApp, canonicalApp);
+  assert.equal(mirrorStyles, canonicalStyles);
+});
+
 test('Aro Agent Monitor canvas begins below an accessible label without a visible office header', async () => {
   const [canonicalIndex, mirrorIndex] = await Promise.all([
     readFile(
@@ -3305,6 +3433,101 @@ test('workflow office deterministically separates shared route and coordinator t
   }
   assert.notEqual(first.get('specialist-a').x, first.get('specialist-b').x);
   assert.notEqual(first.get('coordinator-copy').x, first.get('aro').x);
+});
+
+test('coordinator interaction circle ranks nearest edge slots and avoids collisions', () => {
+  assert.equal(Object.isFrozen(COORDINATOR_INTERACTION_SLOTS), true);
+  assert.equal(COORDINATOR_INTERACTION_SLOTS.length, 8);
+  assert.deepEqual(
+    {
+      x: COORDINATOR_INTERACTION_SLOTS[0].x,
+      y: COORDINATOR_INTERACTION_SLOTS[0].y,
+    },
+    DISPATCH_INTERACTION_POINT,
+  );
+  for (const slot of COORDINATOR_INTERACTION_SLOTS) {
+    assert.equal(Object.isFrozen(slot), true);
+    assert.ok(
+      Math.abs(
+        Math.hypot(
+          slot.x - COORDINATOR_STAND_POSITION.x,
+          slot.y - COORDINATOR_STAND_POSITION.y,
+        ) - COORDINATOR_INTERACTION_RADIUS,
+      ) < 0.001,
+    );
+  }
+
+  const occupied = [coordinatorInteractionSlotFor({ x: 700, y: 475 })];
+  const nearest = occupied[0];
+  const fallback = coordinatorInteractionSlotFor({ x: 700, y: 475 }, occupied);
+  assert.equal(nearest.slot, 2);
+  assert.notEqual(fallback.slot, nearest.slot);
+  assert.equal(agentTargetsCollide(fallback, nearest), false);
+  assert.deepEqual(
+    coordinatorInteractionSlotFor({ x: 700, y: 475 }, occupied),
+    fallback,
+    'blocked-slot ranking must have a stable tie break',
+  );
+});
+
+test('coordinator interaction reservations saturate safely and exclude coordinators', () => {
+  const active = COORDINATOR_INTERACTION_SLOTS.map((slot, index) => ({
+    agentId: `active-${index}`,
+    role: index % 2 ? 'judge' : 'specialist',
+    stage: 'dispatch',
+    status: 'running',
+    x: slot.x,
+    y: slot.y,
+    movement: {
+      phase: 'dispatch-attention',
+      lastStage: 'dispatch',
+      x: slot.x,
+      y: slot.y,
+      dispatchReservation: slot,
+    },
+  }));
+  const records = [
+    ...active,
+    {
+      agentId: 'aro',
+      role: 'coordinator',
+      stage: 'dispatch',
+      status: 'running',
+      ...COORDINATOR_STAND_POSITION,
+    },
+    {
+      agentId: 'waiting-judge',
+      role: 'judge',
+      stage: 'dispatch',
+      status: 'running',
+      x: 630,
+      y: 475,
+    },
+  ];
+  const allocations = allocateCoordinatorInteractionSlots(records.reverse());
+  assert.equal(allocations.has('aro'), false);
+  assert.equal(allocations.get('waiting-judge'), null);
+  for (const record of active) {
+    assert.deepEqual(allocations.get(record.agentId), record.movement.dispatchReservation);
+  }
+
+  const home = { x: 630, y: 475 };
+  const movement = createAgentMovementState(
+    { stage: 'route', status: 'running', role: 'judge' },
+    home,
+    home,
+    100,
+  );
+  transitionAgentMovement(
+    movement,
+    { stage: 'dispatch', status: 'running', role: 'judge' },
+    home,
+    100,
+    { dispatchTarget: null },
+  );
+  assert.equal(movement.phase, 'dispatch-deferred');
+  assert.deepEqual({ x: movement.x, y: movement.y }, home);
+  assert.deepEqual({ x: movement.target.x, y: movement.target.y }, home);
 });
 
 test('workflow office places bubbles away from agents and other bubbles', () => {
@@ -5664,6 +5887,82 @@ test('workflow office domain debug overlay is opt-in and follows the viewport tr
   assert.deepEqual(labels, []);
 });
 
+test('coordinator interaction stand renders once in scene transform without agents or debug', (t) => {
+  const office = createLifecycleOffice(t, true);
+  const viewport = office.renderViewport;
+  const expectedTransform = [
+    viewport.scale,
+    0,
+    0,
+    viewport.scale,
+    viewport.x,
+    viewport.y,
+  ];
+  const standArcs = [];
+  const events = [];
+  let transform = expectedTransform;
+  const originalFillRect = office.context.fillRect;
+  const originalDrawImage = office.context.drawImage;
+  office.context.setTransform = (...args) => {
+    transform = args;
+  };
+  office.context.arc = (x, y, radius) => {
+    if (radius === COORDINATOR_INTERACTION_RADIUS) {
+      standArcs.push({ x, y, radius, transform: [...transform] });
+      events.push('stand');
+    } else {
+      events.push('loading');
+    }
+  };
+  office.context.fillRect = (...args) => {
+    if (args.length === 4 && args[2] === OFFICE_WIDTH) events.push('fallback');
+    return originalFillRect.apply(office.context, args);
+  };
+  office.context.drawImage = (...args) => {
+    if (args.length === 5) events.push('background');
+    if (args.length === 9) events.push('agent');
+    return originalDrawImage.apply(office.context, args);
+  };
+
+  office.debugDomains = false;
+  office.draw(1);
+  assert.equal(office.agents.size, 0);
+  assert.deepEqual(standArcs, [{
+    x: COORDINATOR_STAND_POSITION.x,
+    y: COORDINATOR_STAND_POSITION.y,
+    radius: COORDINATOR_INTERACTION_RADIUS,
+    transform: expectedTransform,
+  }]);
+
+  office.debugDomains = true;
+  office.draw(2);
+  assert.equal(standArcs.length, 2, 'the stand must render exactly once per frame');
+
+  office.backgroundImage = null;
+  office.backgroundSettled = false;
+  office.robotSprite = null;
+  office.robotSpriteSettled = false;
+  office.debugDomains = false;
+  events.length = 0;
+  office.draw(3);
+  assert.equal(standArcs.length, 3, 'the fallback/loading scene must retain the stand');
+  assert.deepEqual(events.slice(0, 2), ['fallback', 'stand']);
+  assert.ok(events.indexOf('stand') < events.indexOf('loading'));
+
+  office.backgroundImage = {};
+  populateRobotSpriteAssets(office);
+  events.length = 0;
+  office.update([{
+    agentId: 'aro',
+    name: 'Aro',
+    role: 'coordinator',
+    stage: 'dispatch',
+    status: 'running',
+  }]);
+  assert.ok(events.indexOf('background') < events.indexOf('stand'));
+  assert.ok(events.indexOf('stand') < events.indexOf('agent'));
+});
+
 test('workflow office paints debug, connectors, depth-sorted characters, labels, and bubbles in layers', (t) => {
   const office = createLifecycleOffice(t, true);
   office.debugDomains = true;
@@ -5927,7 +6226,11 @@ test('workflow office shows a stable loading state until useful scene assets are
     labels.join(' '),
     /Legacy Loading Label|NETWORK READY|Agent activity zones|Wait for office assets/,
   );
-  assert.equal(arcs.length, 15, 'loading skeleton renders radar rings and domain pads');
+  assert.equal(
+    arcs.length,
+    16,
+    'loading skeleton renders the coordinator stand, radar rings, and domain pads',
+  );
 
   office.backgroundImage = { asset: 'office-background.png' };
   office.draw(2000);
@@ -6088,9 +6391,9 @@ test('workflow office places specialists inside and judges outside their domain 
   ];
   assert.equal(OFFICE_OBJECT_BOUNDS.length, 0);
   for (const target of roleTargets) assert.equal(stationSafePosition(target), true);
-  assert.deepEqual(agentPositionFor('coordinator', 'route', 0), { x: 768, y: 450, slot: 0 });
-  assert.deepEqual(agentPositionFor('coordinator', 'dispatch', 0), { x: 768, y: 450, slot: 0 });
-  assert.deepEqual(agentPositionFor('coordinator', 'dispatch', 0, 'idle'), { x: 768, y: 450, slot: 0 });
+  assert.deepEqual(agentPositionFor('coordinator', 'route', 0), { x: 768, y: 475, slot: 0 });
+  assert.deepEqual(agentPositionFor('coordinator', 'dispatch', 0), { x: 768, y: 475, slot: 0 });
+  assert.deepEqual(agentPositionFor('coordinator', 'dispatch', 0, 'idle'), { x: 768, y: 475, slot: 0 });
   for (const domain of AGENT_DOMAINS) {
     const center = domainWorkPointFor(domain);
     const specialist = agentPositionFor('specialist', 'running', 4, 'running', 'edit', domain);
@@ -6113,7 +6416,7 @@ test('workflow office places specialists inside and judges outside their domain 
   }
   assert.deepEqual(
     agentPositionFor('coordinator', 'done', 0, 'completed'),
-    { x: 768, y: 450, slot: 0 },
+    { x: 768, y: 475, slot: 0 },
   );
   assert.equal(agentPositionFor('specialist', 'running', 1, 'failed').domain, 'General');
   for (const domain of AGENT_DOMAINS) {
@@ -6124,6 +6427,77 @@ test('workflow office places specialists inside and judges outside their domain 
       target.y - domainWorkPointFor(domain).y,
     ) < DOMAIN_AREA_RADIUS);
   }
+});
+
+test('specialist and judge dispatch movement reserve stable coordinator circle slots', (t) => {
+  const office = createLifecycleOffice(t);
+  const agents = [
+    {
+      agentId: 'aro',
+      name: 'Aro',
+      role: 'coordinator',
+      stage: 'dispatch',
+      status: 'running',
+    },
+    {
+      agentId: 'circle-specialist',
+      name: 'Circle Specialist',
+      role: 'specialist',
+      stage: 'dispatch',
+      status: 'running',
+      domain: 'Code',
+    },
+    {
+      agentId: 'circle-judge',
+      name: 'Circle Judge',
+      role: 'judge',
+      stage: 'dispatch',
+      status: 'running',
+      domain: 'Research',
+    },
+  ];
+  office.update(agents);
+
+  const aro = office.agents.get('aro');
+  const specialist = office.agents.get('circle-specialist');
+  const judge = office.agents.get('circle-judge');
+  assert.deepEqual(
+    { x: aro.x, y: aro.y },
+    { x: COORDINATOR_STAND_POSITION.x, y: COORDINATOR_STAND_POSITION.y },
+  );
+  assert.equal(aro.movement, null);
+  const reservations = [specialist, judge].map((record) => {
+    assert.equal(record.movement.phase, 'dispatch-outbound');
+    assert.ok(COORDINATOR_INTERACTION_SLOTS.some((slot) =>
+      slot.x === record.movement.target.x
+      && slot.y === record.movement.target.y));
+    assert.deepEqual(
+      { x: record.x, y: record.y },
+      { x: record.target.x, y: record.target.y },
+      'dispatch entry must advance from home instead of snapshot-jumping',
+    );
+    return record.movement.dispatchReservation;
+  });
+  assert.equal(agentTargetsCollide(...reservations), false);
+
+  office.update(agents);
+  assert.deepEqual(specialist.movement.dispatchReservation, reservations[0]);
+  assert.deepEqual(judge.movement.dispatchReservation, reservations[1]);
+  assert.deepEqual(
+    specialist.movement.queue.map(({ phase }) => phase),
+    ['dispatch-attention', 'dispatch-return', 'domain'],
+  );
+
+  advanceAgentMovement(judge.movement, 100_000, 100_000);
+  assert.equal(judge.movement.phase, 'dispatch-attention');
+  advanceAgentMovement(judge.movement, 100_000 + DISPATCH_VISIT_DURATION_MS + 1, 0);
+  assert.equal(judge.movement.phase, 'dispatch-return');
+  advanceAgentMovement(judge.movement, 200_000, 100_000);
+  assert.equal(judge.movement.phase, 'domain');
+  assert.deepEqual(
+    { x: judge.movement.x, y: judge.movement.y },
+    { x: judge.movement.homeTarget.x, y: judge.movement.homeTarget.y },
+  );
 });
 
 test('dispatch movement visits Aro, waits briefly, and returns once to its domain', () => {
@@ -6403,14 +6777,14 @@ test('workflow office uses six open-zone anchors and activity-specific landing p
 
 test('workflow office pins coordinator Aro to a visible open landing for every status and stage', () => {
   assert.equal(Object.isFrozen(COORDINATOR_STAND_POSITION), true);
-  assert.deepEqual(COORDINATOR_STAND_POSITION, { x: 768, y: 450, slot: 0 });
+  assert.deepEqual(COORDINATOR_STAND_POSITION, { x: 768, y: 475, slot: 0 });
 
   for (const stage of ['route', 'dispatch', 'running', 'review', 'done']) {
     for (const status of ['running', 'idle', 'completed', 'failed', 'cancelled']) {
       for (const slot of [0, 1, 7, 11]) {
         assert.deepEqual(agentPositionFor('coordinator', stage, slot, status), {
           x: 768,
-          y: 450,
+          y: 475,
           slot,
         });
       }

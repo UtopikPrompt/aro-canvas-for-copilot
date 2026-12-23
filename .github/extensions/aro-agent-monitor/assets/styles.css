@@ -238,14 +238,56 @@ h2 {
 .agent-list {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(19rem, 100%), 1fr));
+  align-items: start;
   gap: 0.85rem;
   margin: 1rem 0 0;
   padding: 0;
   list-style: none;
 }
 
+.agent-tree-node {
+  min-width: 0;
+}
+
+.agent-children {
+  position: relative;
+  display: grid;
+  gap: 0.75rem;
+  margin: 0.85rem 0 0 0.65rem;
+  padding: 0 0 0 1.2rem;
+  list-style: none;
+}
+
+.agent-children::before {
+  position: absolute;
+  inset: -0.85rem auto 1.4rem 0;
+  border-left: 2px solid color-mix(in srgb, GrayText 48%, transparent);
+  content: "";
+}
+
+.agent-children > .agent-tree-node {
+  position: relative;
+}
+
+.agent-children > .agent-tree-node::before {
+  position: absolute;
+  left: -1.2rem;
+  top: 1.35rem;
+  width: 1.2rem;
+  border-top: 2px solid color-mix(in srgb, GrayText 48%, transparent);
+  content: "";
+}
+
+.agent-tree-root-label {
+  margin: 0;
+  padding: 0.65rem 0.8rem;
+  border: 1px dashed color-mix(in srgb, GrayText 55%, transparent);
+  border-radius: 0.65rem;
+  color: GrayText;
+  font-size: 0.9rem;
+}
+
 .agent-card {
-  height: 100%;
   padding: 1rem;
   border: 1px solid color-mix(in srgb, GrayText 50%, transparent);
   border-left: 0.3rem solid GrayText;
@@ -294,6 +336,13 @@ h2 {
 
 .agent-title h3 {
   margin: 0;
+}
+
+.agent-relation {
+  margin: -0.35rem 0 0.7rem;
+  color: GrayText;
+  font-size: 0.75rem;
+  font-weight: 600;
 }
 
 .status {
@@ -444,6 +493,15 @@ summary {
     text-align: left;
   }
 
+  .agent-children {
+    margin-left: 0.35rem;
+    padding-left: 0.9rem;
+  }
+
+  .agent-children > .agent-tree-node::before {
+    left: -0.9rem;
+    width: 0.9rem;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

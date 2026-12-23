@@ -2,6 +2,7 @@ import { agentCardSummary, normalizeOfficeAgentName, WorkflowOffice } from './of
 import {
   advanceUpdateOrder,
   agentElapsed,
+  agentHierarchy,
   EMPTY_UPDATE_ORDER,
   explicitAgentModel,
   focusScrollBehavior,
@@ -42,6 +43,19 @@ function compactCardActivity(value, maxLength = 180) {
 
 function agentIdentityLabel(agent) {
   return normalizeOfficeAgentName(agent?.name);
+}
+
+function agentRelationLabel(node) {
+  const childCount = node.children.length;
+  const childLabel = `${childCount} ${childCount === 1 ? 'child' : 'children'}`;
+  if (node.parent) {
+    const relation = `Child of ${agentIdentityLabel(node.parent.agent)}`;
+    return childCount ? `${relation} · ${childLabel}` : relation;
+  }
+  if (node.orphan) {
+    return childCount ? `Unlinked child · ${childLabel}` : 'Unlinked child';
+  }
+  return childCount ? `Parent · ${childLabel}` : 'Root';
 }
 
 function appendText(parent, tag, text, className) {
@@ -107,8 +121,11 @@ function render(snapshot) {
     ? ''
     : 'Waiting for agent events or status reports.';
 
-  for (const agent of allAgents) {
+  function appendAgentNode(parent, node) {
+    const { agent } = node;
     const item = document.createElement('li');
+    item.className = 'agent-tree-node';
+    item.dataset.treeLevel = String(node.level);
     const card = document.createElement('div');
     card.className = 'agent-card';
     card.tabIndex = 0;
@@ -131,6 +148,7 @@ function render(snapshot) {
     title.append(heading);
     appendText(title, 'span', agent.status, 'status');
     card.append(title);
+    appendText(card, 'p', agentRelationLabel(node), 'agent-relation');
 
     const { task, detail, entries } = agentCardSummary(agent);
     appendText(card, 'p', compactCardActivity(task, 100), 'agent-detail');
@@ -197,7 +215,33 @@ function render(snapshot) {
     details.append(diagnostics);
     card.append(details);
     item.append(card);
-    list.append(item);
+    if (node.children.length) {
+      const children = document.createElement('ul');
+      children.className = 'agent-children';
+      children.setAttribute('aria-label', `Child agents for ${agentIdentityLabel(agent)}`);
+      for (const child of node.children) appendAgentNode(children, child);
+      item.append(children);
+    }
+    parent.append(item);
+  }
+
+  const hierarchy = agentHierarchy(allAgents);
+  for (const root of hierarchy.roots) appendAgentNode(list, root);
+  if (hierarchy.unlinked.length) {
+    const unlinkedItem = document.createElement('li');
+    unlinkedItem.className = 'agent-tree-node agent-tree-unlinked-root';
+    unlinkedItem.dataset.treeLevel = '0';
+    const heading = document.createElement('h3');
+    heading.id = 'unlinked-agents-heading';
+    heading.className = 'agent-tree-root-label';
+    heading.textContent = 'Unlinked agents';
+    unlinkedItem.append(heading);
+    const children = document.createElement('ul');
+    children.className = 'agent-children';
+    children.setAttribute('aria-labelledby', heading.id);
+    for (const node of hierarchy.unlinked) appendAgentNode(children, node);
+    unlinkedItem.append(children);
+    list.append(unlinkedItem);
   }
   canvas.setAttribute(
     'aria-label',

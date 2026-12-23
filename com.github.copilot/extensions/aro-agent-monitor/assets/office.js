@@ -155,6 +155,22 @@ export const DOMAIN_WORK_SPOTS = Object.freeze(
 
 export const COORDINATOR_STAND_POSITION = Object.freeze({ x: OFFICE_WIDTH / 2, y: 475, slot: 0 });
 export const DISPATCH_INTERACTION_POINT = Object.freeze({ x: OFFICE_WIDTH / 2, y: 552 });
+export const COORDINATOR_INTERACTION_RADIUS = Math.hypot(
+  DISPATCH_INTERACTION_POINT.x - COORDINATOR_STAND_POSITION.x,
+  DISPATCH_INTERACTION_POINT.y - COORDINATOR_STAND_POSITION.y,
+);
+export const COORDINATOR_INTERACTION_SLOTS = Object.freeze(
+  Array.from({ length: 8 }, (_, slot) => {
+    const angle = Math.PI / 2 + slot * Math.PI / 4;
+    return Object.freeze({
+      x: COORDINATOR_STAND_POSITION.x
+        + Math.round(Math.cos(angle) * COORDINATOR_INTERACTION_RADIUS * 1000) / 1000,
+      y: COORDINATOR_STAND_POSITION.y
+        + Math.round(Math.sin(angle) * COORDINATOR_INTERACTION_RADIUS * 1000) / 1000,
+      slot,
+    });
+  }),
+);
 export const PERIPHERAL_DIAGNOSTIC_POINTS = Object.freeze([
   Object.freeze({ id: 'north-west-server', x: 118, y: 198 }),
   Object.freeze({ id: 'north-east-server', x: 906, y: 198 }),
@@ -1221,6 +1237,91 @@ export function agentTargetsCollide(
   );
 }
 
+export function coordinatorInteractionSlotFor(approach, occupied = []) {
+  const approachX = Number.isFinite(Number(approach?.x))
+    ? Number(approach.x)
+    : DISPATCH_INTERACTION_POINT.x;
+  const approachY = Number.isFinite(Number(approach?.y))
+    ? Number(approach.y)
+    : DISPATCH_INTERACTION_POINT.y;
+  const blockers = [...occupied].filter((target) =>
+    Number.isFinite(Number(target?.x)) && Number.isFinite(Number(target?.y)));
+  return [...COORDINATOR_INTERACTION_SLOTS]
+    .sort((left, right) => {
+      const leftDistance = Math.hypot(left.x - approachX, left.y - approachY);
+      const rightDistance = Math.hypot(right.x - approachX, right.y - approachY);
+      return leftDistance - rightDistance || left.slot - right.slot;
+    })
+    .find((slot) => blockers.every((target) => !agentTargetsCollide(slot, target)))
+    ?? null;
+}
+
+const ACTIVE_DISPATCH_RESERVATION_PHASES = Object.freeze([
+  'dispatch-outbound',
+  'dispatch-attention',
+  'dispatch-return',
+]);
+
+export function allocateCoordinatorInteractionSlots(records) {
+  const stableRecords = [...records].sort((left, right) =>
+    String(left.agentId).localeCompare(String(right.agentId)));
+  const allocations = new Map();
+  const occupied = [];
+  const coordinators = new Set(
+    stableRecords
+      .filter((record) => record.role === 'coordinator')
+      .map((record) => record.agentId),
+  );
+
+  for (const record of stableRecords) {
+    if (coordinators.has(record.agentId)) continue;
+    const movement = record.movement;
+    const reservation = movement?.dispatchReservation;
+    if (
+      reservation
+      && ACTIVE_DISPATCH_RESERVATION_PHASES.includes(movement.phase)
+    ) {
+      const stableReservation = Object.freeze({
+        x: reservation.x,
+        y: reservation.y,
+        slot: reservation.slot,
+      });
+      allocations.set(record.agentId, stableReservation);
+      occupied.push(stableReservation);
+    }
+  }
+
+  for (const record of stableRecords) {
+    if (coordinators.has(record.agentId) || allocations.has(record.agentId)) continue;
+    const movement = record.movement;
+    const requestingDispatchSlot = (
+      record.stage === 'dispatch'
+      && !['failed', 'cancelled'].includes(record.status)
+      && (
+        !movement
+        || movement.lastStage !== 'dispatch'
+        || movement.phase === 'dispatch-deferred'
+      )
+    );
+    if (!requestingDispatchSlot) continue;
+    const blockers = [
+      ...occupied,
+      ...stableRecords
+        .filter((other) => other.agentId !== record.agentId)
+        .flatMap((other) => [
+          other.movement ?? other,
+          other.target,
+        ])
+        .filter(Boolean),
+    ];
+    const approach = movement ?? record;
+    const slot = coordinatorInteractionSlotFor(approach, blockers);
+    allocations.set(record.agentId, slot);
+    if (slot) occupied.push(slot);
+  }
+  return allocations;
+}
+
 function clampTarget(target, slot) {
   return Object.freeze({
     x: Math.max(64, Math.min(OFFICE_WIDTH - 64, target.x)),
@@ -1436,6 +1537,7 @@ export function createAgentMovementState(agent, homeTarget, position = homeTarge
     lastToolKey: '',
     toolCooldownUntil: 0,
     actionStartedAt: 0,
+    dispatchReservation: null,
     x: Number(position?.x ?? homeTarget.x),
     y: Number(position?.y ?? homeTarget.y),
   };
@@ -1449,6 +1551,7 @@ export function transitionAgentMovement(
   {
     parent = null,
     parentPresent = true,
+    dispatchTarget = DISPATCH_INTERACTION_POINT,
   } = {},
 ) {
   const state = movement ?? createAgentMovementState(agent, homeTarget, homeTarget, now);
@@ -1506,17 +1609,35 @@ export function transitionAgentMovement(
     && ['diagnostic-outbound', 'diagnostic'].includes(state.phase)
   ) {
     // A repeated failed snapshot is intentionally a no-op until retention removes it.
-  } else if (stageEntered && nextStatus !== 'failed') {
-    state.phase = 'dispatch-outbound';
-    state.target = movementTarget(
-      DISPATCH_INTERACTION_POINT,
-      'dispatch-outbound',
-    );
-    state.queue = [
-      movementTarget(DISPATCH_INTERACTION_POINT, 'dispatch-attention', DISPATCH_VISIT_DURATION_MS),
-      movementTarget(homeTarget, 'dispatch-return'),
-      movementTarget(homeTarget, 'domain', 0),
-    ];
+  } else if (
+    (stageEntered || state.phase === 'dispatch-deferred')
+    && nextStatus !== 'failed'
+  ) {
+    if (
+      dispatchTarget
+      && Number.isFinite(Number(dispatchTarget.x))
+      && Number.isFinite(Number(dispatchTarget.y))
+    ) {
+      state.phase = 'dispatch-outbound';
+      state.target = movementTarget(dispatchTarget, 'dispatch-outbound');
+      state.queue = [
+        movementTarget(dispatchTarget, 'dispatch-attention', DISPATCH_VISIT_DURATION_MS),
+        movementTarget(homeTarget, 'dispatch-return'),
+        movementTarget(homeTarget, 'domain', 0),
+      ];
+      state.dispatchReservation = Object.freeze({
+        x: Number(dispatchTarget.x),
+        y: Number(dispatchTarget.y),
+        slot: Number.isFinite(Number(dispatchTarget.slot))
+          ? Number(dispatchTarget.slot)
+          : 0,
+      });
+    } else {
+      state.target = movementTarget(homeTarget, 'dispatch-deferred');
+      state.phase = 'dispatch-deferred';
+      state.queue = [];
+      state.dispatchReservation = null;
+    }
     state.phaseStartedAt = Number(now) || 0;
   } else if (childReturning) {
     state.phase = 'parent-return';
@@ -1549,6 +1670,10 @@ export function transitionAgentMovement(
     state.target = movementTarget({ x: state.x, y: state.y }, 'domain');
     state.phase = 'idle';
     state.queue = [];
+  } else if (state.phase === 'dispatch-deferred') {
+    state.target = movementTarget(homeTarget, 'domain');
+    state.phase = 'domain';
+    state.queue = [];
   } else if (state.phase === 'dispatch-return' || state.phase === 'domain') {
     state.target = movementTarget(homeTarget, state.phase);
   } else {
@@ -1562,6 +1687,9 @@ export function transitionAgentMovement(
 
   state.lastStage = nextStage;
   state.lastStatus = nextStatus;
+  if (!ACTIVE_DISPATCH_RESERVATION_PHASES.includes(state.phase)) {
+    state.dispatchReservation = null;
+  }
   return state;
 }
 
@@ -1581,7 +1709,10 @@ export function advanceAgentMovement(movement, now, deltaMs) {
     }
     return state;
   }
-  if (['diagnostic', 'tool-active', 'idle', 'frozen'].includes(state.phase)) return state;
+  if (
+    ['diagnostic', 'tool-active', 'idle', 'frozen', 'dispatch-deferred']
+      .includes(state.phase)
+  ) return state;
 
   const distance = Math.hypot(target.x - state.x, target.y - state.y);
   const step = AGENT_MOVEMENT_SPEED_PX_PER_SECOND * elapsed / 1000;
@@ -1598,6 +1729,7 @@ export function advanceAgentMovement(movement, now, deltaMs) {
     if (state.phase === 'domain') {
       state.target = movementTarget(state.homeTarget, 'domain');
       state.queue = [];
+      state.dispatchReservation = null;
     } else if (state.phase === 'diagnostic') {
       state.queue = [];
     }
@@ -2750,6 +2882,18 @@ export class WorkflowOffice {
         target: record.target,
       })),
     );
+    const dispatchSlotAllocations = allocateCoordinatorInteractionSlots(
+      [...this.agents.values()].map((record) => ({
+        agentId: record.agent.agentId,
+        role: characterRoleForAgent(record.agent),
+        stage: record.agent.stage,
+        status: record.agent.status,
+        x: record.movement?.x ?? record.x,
+        y: record.movement?.y ?? record.y,
+        target: separatedTargets.get(record.agent.agentId) ?? record.target,
+        movement: record.movement,
+      })),
+    );
     for (const record of this.agents.values()) {
       const separated = separatedTargets.get(record.agent.agentId);
       if (!separated) continue;
@@ -2794,6 +2938,9 @@ export class WorkflowOffice {
           {
             parent,
             parentPresent: record.parentPresent,
+            ...(dispatchSlotAllocations.has(record.agent.agentId)
+              ? { dispatchTarget: dispatchSlotAllocations.get(record.agent.agentId) }
+              : {}),
           },
         );
       }
@@ -3039,7 +3186,10 @@ export class WorkflowOffice {
         record.movement.x = record.x;
         record.movement.y = record.y;
         record.movement.lastAdvancedAt = performance.now();
-        if (failed) {
+        if (record.movement.phase === 'dispatch-deferred') {
+          record.movement.target = movementTarget(record.target, 'dispatch-deferred');
+          record.movement.queue = [];
+        } else if (failed) {
           record.movement.phase = 'diagnostic';
           record.movement.queue = [];
         } else {
@@ -3062,7 +3212,28 @@ export class WorkflowOffice {
       context.fillStyle = gradient;
       context.fillRect(0, 0, OFFICE_WIDTH, OFFICE_HEIGHT);
     }
+    this.#drawCoordinatorInteractionArea();
     if (!this.#assetsReady()) this.#drawLoadingSkeleton();
+  }
+
+  #drawCoordinatorInteractionArea() {
+    const context = this.context;
+    context.save();
+    context.fillStyle = '#55e7d51a';
+    context.strokeStyle = '#65fff0a8';
+    context.lineWidth = 2;
+    context.setLineDash([6, 8]);
+    context.beginPath();
+    context.arc(
+      COORDINATOR_STAND_POSITION.x,
+      COORDINATOR_STAND_POSITION.y,
+      COORDINATOR_INTERACTION_RADIUS,
+      0,
+      Math.PI * 2,
+    );
+    context.fill();
+    context.stroke();
+    context.restore();
   }
 
   #drawDomainDebugOverlay() {
@@ -3212,6 +3383,14 @@ export class WorkflowOffice {
       const lastAdvancedAt = Number(record.movement.lastAdvancedAt ?? now);
       if (!this.reducedMotion) {
         advanceAgentMovement(record.movement, now, now - lastAdvancedAt);
+      } else if (record.movement.phase === 'dispatch-deferred') {
+        record.movement.x = record.movement.homeTarget.x;
+        record.movement.y = record.movement.homeTarget.y;
+        record.movement.target = movementTarget(
+          record.movement.homeTarget,
+          'dispatch-deferred',
+        );
+        record.movement.queue = [];
       } else if (record.status === 'failed') {
         record.movement.x = record.movement.target.x;
         record.movement.y = record.movement.target.y;
