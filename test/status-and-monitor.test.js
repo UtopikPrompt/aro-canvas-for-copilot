@@ -93,6 +93,7 @@ test('AgentMonitor reports, subscribes, snapshots, and closes terminal state', (
   assert.equal(running.runningCount, 1);
   assert.equal(running.flow.running, 1);
   assert.equal(running.agents.find((agent) => agent.agentId === 'research-1').role, 'specialist');
+  assert.equal(Object.hasOwn(running, 'operationalSafety'), false);
 
   const completed = monitor.report({
     agentId: 'research-1',

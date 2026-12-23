@@ -10,6 +10,7 @@ import {
   explicitAgentModel,
   formatElapsed,
   agentElapsed,
+  agentListViewportHeight,
 } from '../com.github.copilot/extensions/aro-agent-monitor/assets/ui-state.js';
 
 test('update order ignores stale and duplicate snapshots', () => {
@@ -31,6 +32,8 @@ test('update order ignores stale and duplicate snapshots', () => {
 test('UI selection and scroll helpers preserve valid behavior', () => {
   assert.equal(focusScrollBehavior(true), 'auto');
   assert.equal(focusScrollBehavior(false), 'smooth');
+  assert.equal(agentListViewportHeight(900, 625), 259);
+  assert.equal(agentListViewportHeight(300, 320), 0);
   assert.equal(
     visibleSelection('research-1', [{ agentId: 'research-1' }, { agentId: 'aro' }]),
     'research-1',

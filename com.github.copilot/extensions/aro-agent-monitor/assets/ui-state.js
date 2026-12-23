@@ -21,6 +21,10 @@ export function focusScrollBehavior(prefersReducedMotion) {
   return prefersReducedMotion ? 'auto' : 'smooth';
 }
 
+export function agentListViewportHeight(viewportHeight, listTop, bottomInset = 16) {
+  return Math.max(0, Math.floor(viewportHeight - listTop - bottomInset));
+}
+
 export function visibleSelection(selectedAgentId, visibleAgents) {
   return visibleAgents.some((agent) => agent.agentId === selectedAgentId)
     ? selectedAgentId

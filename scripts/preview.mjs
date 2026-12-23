@@ -66,6 +66,44 @@ function statusStep(agent, extra = {}) {
   };
 }
 
+function toolActivityPair(agent, {
+  toolName,
+  toolCallId,
+  description,
+  weight = 1,
+  success = true,
+  durationMs,
+  ...input
+}) {
+  const startData = {
+    agentId: agent.agentId,
+    toolName,
+    toolCallId,
+    description,
+    model: agent.model,
+    ...input,
+  };
+  const completeData = {
+    ...startData,
+    success,
+    ...(durationMs !== undefined ? { durationMs } : {}),
+  };
+  return [
+    {
+      type: 'tool.execution_start',
+      weight,
+      agentId: agent.agentId,
+      data: startData,
+    },
+    {
+      type: 'tool.execution_complete',
+      weight,
+      agentId: agent.agentId,
+      data: completeData,
+    },
+  ];
+}
+
 export const previewScenario = Object.freeze([
   {
     type: 'agent.status',
@@ -94,11 +132,35 @@ export const previewScenario = Object.freeze([
     data: {
       agentId: planner.agentId,
       toolName: 'rg',
+      toolCallId: 'planner-search-preview',
       path: 'scripts/preview.mjs',
       description: 'Mapping the current preview lifecycle and monitor APIs',
       model: planner.model,
     },
   },
+  {
+    type: 'tool.execution_complete',
+    weight: 1,
+    agentId: planner.agentId,
+    data: {
+      agentId: planner.agentId,
+      toolName: 'rg',
+      toolCallId: 'planner-search-preview',
+      path: 'scripts/preview.mjs',
+      description: 'Mapped preview lifecycle, scenario weights, and monitor event handling',
+      model: planner.model,
+      success: true,
+      durationMs: 520,
+    },
+  },
+  ...toolActivityPair(planner, {
+    toolName: 'view',
+    toolCallId: 'planner-review-contract',
+    description: 'Reading monitor activity history and card rendering contract',
+    weight: 1,
+    path: 'com.github.copilot/extensions/aro-agent-monitor/monitor.js',
+    durationMs: 680,
+  }),
   {
     type: 'subagent.completed',
     weight: 1,
@@ -118,11 +180,36 @@ export const previewScenario = Object.freeze([
     data: {
       agentId: implementer.agentId,
       toolName: 'apply_patch',
+      toolCallId: 'implementer-edit-preview',
       path: 'scripts/preview.mjs',
       description: 'Building the deterministic preview scenario',
       model: implementer.model,
     },
   },
+  {
+    type: 'tool.execution_complete',
+    weight: 1,
+    agentId: implementer.agentId,
+    data: {
+      agentId: implementer.agentId,
+      toolName: 'apply_patch',
+      toolCallId: 'implementer-edit-preview',
+      path: 'scripts/preview.mjs',
+      description: 'Added the preview-only scenario steps and simulator helper',
+      model: implementer.model,
+      success: true,
+      durationMs: 740,
+    },
+  },
+  ...toolActivityPair(implementer, {
+    toolName: 'rg',
+    toolCallId: 'implementer-search-events',
+    description: 'Searching established read, edit, search, and terminal activity formats',
+    weight: 1,
+    pattern: 'activityKindFromEvent|appendActivityHistory',
+    path: 'com.github.copilot/extensions/aro-agent-monitor',
+    durationMs: 610,
+  }),
   statusStep(validator, {
     stage: 'dispatch',
     task: 'Dispatching validation',
@@ -135,6 +222,23 @@ export const previewScenario = Object.freeze([
     detail: 'Confirming simulation behavior cannot reach the production canvas',
   }),
   { type: 'subagent.started', weight: 1, agentId: securityAuditor.agentId, data: securityAuditor },
+  ...toolActivityPair(securityAuditor, {
+    toolName: 'rg',
+    toolCallId: 'security-audit-isolation',
+    description: 'Analyzing production and preview event boundaries for isolation risks',
+    weight: 1,
+    pattern: 'preview|production|attachSession',
+    path: 'scripts/preview.mjs com.github.copilot/extensions/aro-agent-monitor',
+    durationMs: 820,
+  }),
+  ...toolActivityPair(securityAuditor, {
+    toolName: 'view',
+    toolCallId: 'security-review-boundary',
+    description: 'Reviewing the preview server event boundary and simulator-only reset path',
+    weight: 1,
+    path: 'scripts/preview.mjs',
+    durationMs: 640,
+  }),
   {
     type: 'subagent.completed',
     weight: 1,
@@ -158,11 +262,36 @@ export const previewScenario = Object.freeze([
     data: {
       agentId: validator.agentId,
       toolName: 'powershell',
+      toolCallId: 'validator-run-checks',
       command: 'npm run lint && npm run validate',
       description: 'Running lint, validation, and state smoke checks',
       model: validator.model,
     },
   },
+  {
+    type: 'tool.execution_complete',
+    weight: 1,
+    agentId: validator.agentId,
+    data: {
+      agentId: validator.agentId,
+      toolName: 'powershell',
+      toolCallId: 'validator-run-checks',
+      command: 'npm run lint && npm run validate',
+      description: 'Running lint, validation, and state smoke checks',
+      model: validator.model,
+      success: true,
+      durationMs: 4300,
+    },
+  },
+  ...toolActivityPair(validator, {
+    toolName: 'rg',
+    toolCallId: 'validator-inspect-tests',
+    description: 'Checking preview scenario assertions and monitor history tests',
+    weight: 1,
+    pattern: 'previewScenario|ACTIVITY_HISTORY_LIMIT',
+    path: 'test scripts',
+    durationMs: 560,
+  }),
   {
     type: 'subagent.completed',
     weight: 1,
@@ -192,11 +321,36 @@ export const previewScenario = Object.freeze([
     data: {
       agentId: judge.agentId,
       toolName: 'view',
+      toolCallId: 'judge-review-evidence',
       path: 'scripts/preview.mjs',
       description: 'Reviewing the final preview-only changes and evidence',
       model: judge.model,
     },
   },
+  {
+    type: 'tool.execution_complete',
+    weight: 1,
+    agentId: judge.agentId,
+    data: {
+      agentId: judge.agentId,
+      toolName: 'view',
+      toolCallId: 'judge-review-evidence',
+      path: 'scripts/preview.mjs',
+      description: 'Reviewed preview-only changes, scenario outcomes, and validation evidence',
+      model: judge.model,
+      success: true,
+      durationMs: 480,
+    },
+  },
+  ...toolActivityPair(judge, {
+    toolName: 'rg',
+    toolCallId: 'judge-review-acceptance',
+    description: 'Checking the requested three-line display against preview assertions and limits',
+    weight: 1,
+    pattern: 'agentCardSummary|entries.slice|ACTIVITY_HISTORY_LIMIT',
+    path: 'test com.github.copilot/extensions/aro-agent-monitor',
+    durationMs: 590,
+  }),
   {
     type: 'subagent.completed',
     weight: 1,
@@ -260,11 +414,35 @@ export const previewScenarios = Object.freeze({
       data: {
         agentId: implementer.agentId,
         toolName: 'apply_patch',
+        toolCallId: 'failure-implementer-edit',
         path: 'scripts/failing-example.mjs',
         description: 'Applying a deliberately failing preview change',
         model: implementer.model,
       },
     },
+    {
+      type: 'tool.execution_complete',
+      weight: 1,
+      agentId: implementer.agentId,
+      data: {
+        agentId: implementer.agentId,
+        toolName: 'apply_patch',
+        toolCallId: 'failure-implementer-edit',
+        path: 'scripts/failing-example.mjs',
+        description: 'The simulated change failed validation',
+        model: implementer.model,
+        success: false,
+        durationMs: 430,
+      },
+    },
+    ...toolActivityPair(implementer, {
+      toolName: 'view',
+      toolCallId: 'failure-implementer-inspect',
+      description: 'Inspecting the simulated failing change and dependency boundary',
+      weight: 1,
+      path: 'scripts/failing-example.mjs',
+      durationMs: 390,
+    }),
     {
       type: 'subagent.failed',
       weight: 1,
@@ -281,6 +459,15 @@ export const previewScenarios = Object.freeze({
       detail: 'Capturing the simulated validation failure',
     }),
     { type: 'subagent.started', weight: 1, agentId: validator.agentId, data: validator },
+    ...toolActivityPair(validator, {
+      toolName: 'powershell',
+      toolCallId: 'failure-validator-confirm',
+      description: 'Running the simulated validation command and capturing failure evidence',
+      weight: 1,
+      command: 'npm test -- scripts/failing-example.mjs',
+      durationMs: 900,
+      success: false,
+    }),
     {
       type: 'subagent.completed',
       weight: 1,

@@ -24,21 +24,8 @@ idle, completed, failed, and cancelled states, and agent-card navigation.
 - **Focused view**: idle agents can be hidden, and finished agents stay visible
   briefly before they fade.
 
-The monitor can also receive an immutable operational-safety projection in
-memory when it is created. It displays only sanitized scope, release,
-kill-switch, telemetry, drift, revalidation, canary, and baseline summaries.
-Every projection is forced to `readOnly: true` with `controlAuthority: "none"`.
-Missing values remain visibly unprovided; signatures, keys, approvals,
-evidence, candidate payloads, and alternate payloads are not part of the
-projection contract.
-
-This projection has no control path. It is not populated by `/api/status`, does
-not add an endpoint, and is not backed by a network client, persistent storage,
-or Mgmt/Evolution runtime dependency. `/api/status` remains a local,
-display-only agent-status report API and cannot refresh, expand, activate,
-rollback, recover, approve, or revalidate operational state. The existing
-`refresh_status` action likewise returns the current in-memory display snapshot
-without refreshing operational state.
+`/api/status` is a local, display-only agent-status report API. The
+`refresh_status` action returns the current in-memory display snapshot.
 
 ## Install from the Aro Marketplace
 
