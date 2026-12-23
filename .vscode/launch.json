@@ -2,7 +2,17 @@
   "version": "0.2.0",
   "configurations": [
     {
-      "name": "Aro: F5 preview",
+      "name": "Aro: Install canvas",
+      "type": "pwa-node",
+      "request": "launch",
+      "cwd": "${workspaceFolder}",
+      "program": "${workspaceFolder}/scripts/install-workspace.mjs",
+      "postDebugTask": "Aro: Reload Copilot Extension Host",
+      "console": "integratedTerminal",
+      "skipFiles": ["<node_internals>/**"]
+    },
+    {
+      "name": "Aro: UI simulator",
       "type": "pwa-node",
       "request": "launch",
       "cwd": "${workspaceFolder}",
@@ -20,17 +30,6 @@
         "action": "openIntegratedBrowser",
         "killOnServerStop": true
       },
-      "skipFiles": ["<node_internals>/**"]
-    },
-    {
-      "name": "Debug npm test",
-      "type": "pwa-node",
-      "request": "launch",
-      "cwd": "${workspaceFolder}",
-      "runtimeExecutable": "npm",
-      "runtimeArgs": ["test"],
-      "autoAttachChildProcesses": true,
-      "console": "integratedTerminal",
       "skipFiles": ["<node_internals>/**"]
     },
     {

@@ -1,29 +1,27 @@
-import { WorkflowOffice, statusPresentation } from './office.js';
+import { agentCardSummary, normalizeOfficeAgentName, WorkflowOffice } from './office.js';
 import {
   advanceUpdateOrder,
+  agentElapsed,
+  agentHierarchy,
   EMPTY_UPDATE_ORDER,
-  filterAgentVisibility,
+  explicitAgentModel,
   focusScrollBehavior,
-  idleFilterLabel,
+  formatElapsed,
+  normalizeAgentHierarchy,
   visibleSelection,
 } from './ui-state.js';
 
 const list = document.querySelector('#agent-list');
 const emptyState = document.querySelector('#empty-state');
-const runningCount = document.querySelector('#running-count');
 const limitation = document.querySelector('#limitation');
 const updatedAt = document.querySelector('#updated-at');
 const officeSummary = document.querySelector('#office-summary');
-const officeControls = document.querySelector('#office-agent-controls');
-const showIdleInput = document.querySelector('#show-idle');
-const showIdleLabel = document.querySelector('#idle-filter-label');
 const canvas = document.querySelector('#office-canvas');
+const openDetails = new Set();
 const safetyProjection = document.querySelector('#operational-safety');
 let selectedAgentId = '';
 let localUpdateSequence = 0;
 let appliedUpdateOrder = EMPTY_UPDATE_ORDER;
-let latestSnapshot;
-let showIdle = true;
 
 function timeLabel(value) {
   if (!value) return '';
@@ -45,6 +43,23 @@ function compactCardActivity(value, maxLength = 180) {
     : text;
 }
 
+function agentIdentityLabel(agent) {
+  return normalizeOfficeAgentName(agent?.name);
+}
+
+function agentRelationLabel(node) {
+  const childCount = node.children.length;
+  const childLabel = `${childCount} ${childCount === 1 ? 'child' : 'children'}`;
+  if (node.parent) {
+    const relation = `Child of ${agentIdentityLabel(node.parent.agent)}`;
+    return childCount ? `${relation} · ${childLabel}` : relation;
+  }
+  if (node.orphan) {
+    return childCount ? `Unlinked child · ${childLabel}` : 'Unlinked child';
+  }
+  return childCount ? `Parent · ${childLabel}` : 'Root';
+}
+
 function appendText(parent, tag, text, className) {
   if (!text) return;
   const element = document.createElement(tag);
@@ -58,10 +73,7 @@ function selectAgent(agentId, { focus = false } = {}) {
   office.select(agentId);
   for (const card of list.querySelectorAll('.agent-card')) {
     const selected = card.dataset.agentId === agentId;
-    card.querySelector('.agent-focus')?.setAttribute('aria-pressed', String(selected));
-  }
-  for (const button of officeControls.querySelectorAll('button')) {
-    button.setAttribute('aria-pressed', String(button.dataset.agentId === agentId));
+    card.setAttribute('aria-pressed', String(selected));
   }
   const card = [...list.querySelectorAll('.agent-card')].find(
     (item) => item.dataset.agentId === agentId,
@@ -72,45 +84,6 @@ function selectAgent(agentId, { focus = false } = {}) {
       block: 'nearest',
       behavior: focusScrollBehavior(reducedMotion),
     });
-  }
-}
-
-function renderOfficeControls(agents) {
-  officeControls.replaceChildren();
-  const nameCounts = new Map();
-  for (const agent of agents) {
-    const name = String(agent.name || agent.agentId || 'Agent')
-      .replace(/^\s*Aro\s*[·|:—-]\s*/i, '')
-      .trim();
-    nameCounts.set(name, (nameCounts.get(name) || 0) + 1);
-  }
-  for (const agent of agents) {
-    const presentation = statusPresentation(agent.status);
-    const baseName = String(agent.name || agent.agentId || 'Agent')
-      .replace(/^\s*Aro\s*[·|:—-]\s*/i, '')
-      .trim();
-    const labelName = nameCounts.get(baseName) > 1
-      ? `${baseName} · ${String(agent.agentId).slice(-4)}`
-      : baseName;
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.className = 'office-agent-button';
-    button.dataset.status = agent.status;
-    button.dataset.role = agent.role || 'specialist';
-    button.dataset.agentId = agent.agentId;
-    button.setAttribute('aria-pressed', String(agent.agentId === selectedAgentId));
-    button.setAttribute(
-      'aria-label',
-      `${labelName}, ${agent.role || 'specialist'}, ${presentation.label}. ${agent.task || presentation.action}`,
-    );
-    const dot = document.createElement('span');
-    dot.className = 'status-dot';
-    dot.setAttribute('aria-hidden', 'true');
-    const copy = document.createElement('span');
-    copy.textContent = `${labelName} — ${presentation.label}`;
-    button.append(dot, copy);
-    button.addEventListener('click', () => selectAgent(agent.agentId, { focus: true }));
-    officeControls.append(button);
   }
 }
 
@@ -152,24 +125,24 @@ function renderOperationalSafety(projection) {
     }),
   );
 }
-
 function render(snapshot) {
-  const allAgents = Array.isArray(snapshot.agents) ? snapshot.agents : [];
-  const { idleCount, visibleAgents } = filterAgentVisibility(allAgents, showIdle);
+  const allAgents = normalizeAgentHierarchy(snapshot.agents);
   const activeElement = document.activeElement;
   const focusWasInAgentList = list.contains(activeElement);
-  const focusWasInOfficeControls = officeControls.contains(activeElement);
   const focusedAgentId =
     activeElement?.closest?.('[data-agent-id]')?.dataset.agentId || selectedAgentId;
+  const focusWasOnDetailsToggle = Boolean(
+    activeElement?.matches?.('.agent-details > summary'),
+  );
+  const renderedAt = Date.now();
+  for (const agentId of openDetails) {
+    if (!allAgents.some((agent) => agent.agentId === agentId)) openDetails.delete(agentId);
+  }
 
-  latestSnapshot = snapshot;
-  selectedAgentId = visibleSelection(selectedAgentId, visibleAgents);
+  selectedAgentId = visibleSelection(selectedAgentId, allAgents);
   office.select(selectedAgentId);
-  showIdleInput.checked = showIdle;
-  showIdleLabel.textContent = idleFilterLabel(showIdle, idleCount);
   renderOperationalSafety(snapshot.operationalSafety);
 
-  runningCount.textContent = String(snapshot.runningCount || 0);
   limitation.textContent = snapshot.limitation || '';
   updatedAt.textContent = snapshot.updatedAt ? `Updated ${timeLabel(snapshot.updatedAt)}` : '';
   const stateCounts = allAgents.reduce((counts, agent) => {
@@ -180,86 +153,167 @@ function render(snapshot) {
     .map(([status, count]) => `${count} ${status}`)
     .join(' · ');
   const totalLabel = `${allAgents.length} agent${allAgents.length === 1 ? '' : 's'}`;
-  const visibilityLabel =
-    visibleAgents.length === allAgents.length
-      ? totalLabel
-      : `${visibleAgents.length} visible of ${totalLabel}`;
   officeSummary.textContent = allAgents.length
-    ? `${visibilityLabel} · ${countLabel}`
+    ? `${totalLabel} · ${countLabel}`
     : '0 agents · office ready';
   list.replaceChildren();
-  emptyState.hidden = visibleAgents.length > 0;
+  emptyState.hidden = allAgents.length > 0;
   emptyState.textContent = allAgents.length
-    ? `No visible agents. ${idleCount} idle agent${idleCount === 1 ? ' is' : 's are'} hidden.`
+    ? ''
     : 'Waiting for agent events or status reports.';
 
-  const nameCounts = new Map();
-  for (const agent of visibleAgents) {
-    const name = String(agent.name || agent.agentId || 'Agent')
-      .replace(/^\s*Aro\s*[·|:—-]\s*/i, '')
-      .trim();
-    nameCounts.set(name, (nameCounts.get(name) || 0) + 1);
-  }
-
-  for (const agent of visibleAgents) {
-    const card = document.createElement('li');
+  function appendAgentNode(parent, node) {
+    const { agent } = node;
+    const item = document.createElement('li');
+    item.className = `agent-tree-node agent-tree-${
+      node.level > 0 ? 'child' : 'root'
+    }`;
+    item.dataset.treeLevel = String(node.level);
+    if (node.parent?.agent?.agentId) {
+      item.dataset.parentAgentId = node.parent.agent.agentId;
+    }
+    if (node.children.length) item.classList.add('agent-tree-parent');
+    const card = document.createElement('div');
     card.className = 'agent-card';
+    card.tabIndex = 0;
+    card.role = 'button';
     card.dataset.status = agent.status;
     card.dataset.role = agent.role || 'specialist';
     card.dataset.agentId = agent.agentId;
+    card.setAttribute('aria-pressed', String(agent.agentId === selectedAgentId));
+    card.addEventListener('click', () => selectAgent(agent.agentId));
+    card.addEventListener('keydown', (event) => {
+      if (event.target !== card) return;
+      if (event.key !== 'Enter' && event.key !== ' ') return;
+      event.preventDefault();
+      selectAgent(agent.agentId);
+    });
     const title = document.createElement('div');
     title.className = 'agent-title';
     const heading = document.createElement('h3');
-    const focusButton = document.createElement('button');
-    focusButton.type = 'button';
-    focusButton.className = 'agent-focus';
-    const baseName = String(agent.name || agent.agentId || 'Agent')
-      .replace(/^\s*Aro\s*[·|:—-]\s*/i, '')
-      .trim();
-    focusButton.textContent = nameCounts.get(baseName) > 1
-      ? `${baseName} · ${String(agent.agentId).slice(-4)}`
-      : baseName;
-    focusButton.setAttribute('aria-pressed', String(agent.agentId === selectedAgentId));
-    focusButton.addEventListener('click', () => selectAgent(agent.agentId));
-    heading.append(focusButton);
+    heading.textContent = agentIdentityLabel(agent);
     title.append(heading);
     appendText(title, 'span', agent.status, 'status');
     card.append(title);
+    appendText(card, 'p', agentRelationLabel(node), 'agent-relation');
 
-    const task = compactCardActivity(agent.task, 100);
-    const detail = compactCardActivity(agent.detail, 180);
-    appendText(card, 'p', task, 'agent-detail');
-    if (detail && detail !== task) {
-      appendText(card, 'p', detail, 'agent-detail');
+    const { task, detail, entries } = agentCardSummary(agent);
+    appendText(card, 'p', compactCardActivity(task, 100), 'agent-detail');
+    appendText(card, 'p', compactCardActivity(detail, 180), 'agent-detail');
+    const activities = document.createElement('ol');
+    activities.className = 'agent-activity-list';
+    for (const entry of entries) {
+      const row = document.createElement('li');
+      row.dataset.icon = entry.icon;
+      if (entry.completed) row.dataset.completed = 'true';
+      const label = document.createElement('span');
+      label.className = 'agent-activity-label';
+      label.textContent = entry.text;
+      row.append(label);
+      if (entry.completed) {
+        const checkmark = document.createElement('span');
+        checkmark.className = 'agent-activity-checkmark';
+        checkmark.textContent = '✓';
+        checkmark.setAttribute('aria-label', 'Completed');
+        row.append(checkmark);
+      }
+      activities.append(row);
     }
+    if (activities.childElementCount) card.append(activities);
 
-    const metadata = [
-      agent.model,
-      `Role: ${agent.role || 'specialist'}`,
-      `Stage: ${agent.stage || 'dispatch'}`,
-      `Source: ${agent.source}`,
-      `ID: ${agent.agentId}`,
-    ]
-      .filter(Boolean)
-      .join(' · ');
-    appendText(card, 'p', metadata, 'agent-meta');
-    list.append(card);
+    const meta = document.createElement('p');
+    meta.className = 'agent-meta';
+    const model = explicitAgentModel(agent);
+    if (model) appendText(meta, 'span', `Model: ${model}`);
+    const elapsed = agentElapsed(agent, renderedAt);
+    if (elapsed) {
+      const elapsedLabel = document.createElement('span');
+      elapsedLabel.className = 'agent-elapsed';
+      elapsedLabel.setAttribute('aria-live', 'off');
+      elapsedLabel.textContent = `Elapsed ${formatElapsed(elapsed.milliseconds)}`;
+      if (elapsed.live) elapsedLabel.dataset.elapsedSince = String(elapsed.since);
+      meta.append(elapsedLabel);
+    }
+    const lastUpdate = timeLabel(agent.updatedAt);
+    if (lastUpdate) appendText(meta, 'span', `Updated ${lastUpdate}`);
+    card.append(meta);
+
+    const details = document.createElement('details');
+    details.className = 'agent-details';
+    details.open = openDetails.has(agent.agentId);
+    details.addEventListener('toggle', () => {
+      if (details.open) openDetails.add(agent.agentId);
+      else openDetails.delete(agent.agentId);
+    });
+    appendText(details, 'summary', 'Details');
+    const diagnostics = document.createElement('dl');
+    diagnostics.className = 'agent-diagnostics';
+    for (const [label, value] of [
+      ['Domain', agent.domain || 'General'],
+      ['Role', agent.role || 'specialist'],
+      ['Stage', agent.stage || 'dispatch'],
+      ['Source', agent.source],
+      ['ID', agent.agentId],
+    ]) {
+      if (!value) continue;
+      appendText(diagnostics, 'dt', label);
+      appendText(diagnostics, 'dd', value);
+    }
+    details.append(diagnostics);
+    card.append(details);
+    item.append(card);
+    if (node.children.length) {
+      const children = document.createElement('ul');
+      children.className = 'agent-children';
+      children.setAttribute('aria-label', `Child agents for ${agentIdentityLabel(agent)}`);
+      for (const child of node.children) appendAgentNode(children, child);
+      item.append(children);
+    }
+    parent.append(item);
+  }
+
+  const hierarchy = agentHierarchy(allAgents);
+  for (const root of hierarchy.roots) appendAgentNode(list, root);
+  if (hierarchy.unlinked.length) {
+    const unlinkedItem = document.createElement('li');
+    unlinkedItem.className = 'agent-tree-node agent-tree-root agent-tree-unlinked-root';
+    unlinkedItem.dataset.treeLevel = '0';
+    const heading = document.createElement('h3');
+    heading.id = 'unlinked-agents-heading';
+    heading.className = 'agent-tree-root-label';
+    heading.textContent = 'Unlinked agents';
+    unlinkedItem.append(heading);
+    const children = document.createElement('ul');
+    children.className = 'agent-children';
+    children.setAttribute('aria-labelledby', heading.id);
+    for (const node of hierarchy.unlinked) appendAgentNode(children, node);
+    unlinkedItem.append(children);
+    list.append(unlinkedItem);
   }
   canvas.setAttribute(
     'aria-label',
-    `Animated isometric workflow office showing ${visibleAgents.length} of ${allAgents.length} agents, with coordinator Aro as a cyan hologram on the center stand`,
+    `Animated isometric workflow office showing ${allAgents.length} agents across ten domain work spots, including six floor logos, around the central Aro staging circle`,
   );
-  office.update(visibleAgents, snapshot.flow);
-  renderOfficeControls(visibleAgents);
+  office.update(allAgents, snapshot.flow, snapshot.sessionState);
 
-  if (focusWasInAgentList || focusWasInOfficeControls) {
-    const candidates = focusWasInAgentList
-      ? list.querySelectorAll('.agent-focus')
-      : officeControls.querySelectorAll('.office-agent-button');
+  if (focusWasInAgentList) {
+    const candidates = list.querySelectorAll('.agent-card');
     const matching = [...candidates].find(
       (button) => button.closest('[data-agent-id]')?.dataset.agentId === focusedAgentId,
     );
-    (matching || showIdleInput).focus();
+    if (matching) {
+      const toggle = focusWasOnDetailsToggle
+        ? matching.querySelector('.agent-details > summary')
+        : null;
+      (toggle || matching).focus();
+    }
+  }
+}
+
+function refreshElapsed() {
+  const now = Date.now();
+  for (const element of list.querySelectorAll('[data-elapsed-since]')) {
+    element.textContent = `Elapsed ${formatElapsed(now - Number(element.dataset.elapsedSince))}`;
   }
 }
 
@@ -275,11 +329,6 @@ const office = new WorkflowOffice(canvas, {
   onSelect(agentId) {
     selectAgent(agentId, { focus: true });
   },
-});
-
-showIdleInput.addEventListener('change', () => {
-  showIdle = showIdleInput.checked;
-  if (latestSnapshot) render(latestSnapshot);
 });
 
 async function fetchState() {
@@ -304,4 +353,6 @@ events.addEventListener('message', (event) => {
     // Keep the last valid state if an update is malformed.
   }
 });
+
+setInterval(refreshElapsed, 1000);
 

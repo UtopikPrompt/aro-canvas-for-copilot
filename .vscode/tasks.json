@@ -2,6 +2,30 @@
   "version": "2.0.0",
   "tasks": [
     {
+      "label": "Aro: Reload Copilot Extension Host",
+      "type": "shell",
+      "command": "echo",
+      "args": [
+        "${command:workbench.action.restartExtensionHost}"
+      ],
+      "problemMatcher": []
+    },
+    {
+      "label": "Aro: Install Workspace Canvas",
+      "dependsOrder": "sequence",
+      "dependsOn": [
+        "Aro: Copy Workspace Canvas",
+        "Aro: Reload Copilot Extension Host"
+      ],
+      "problemMatcher": []
+    },
+    {
+      "label": "Aro: Copy Workspace Canvas",
+      "type": "npm",
+      "script": "install-workspace",
+      "problemMatcher": []
+    },
+    {
       "label": "Aro: Preview",
       "type": "npm",
       "script": "preview",

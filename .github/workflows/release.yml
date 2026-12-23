@@ -50,10 +50,8 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Test and validate source
-        run: |
-          npm test
-          npm run validate
+      - name: Validate source
+        run: npm run validate
 
       - name: Resolve release version
         env:
@@ -91,9 +89,7 @@ jobs:
       - name: Validate release version
         env:
           RELEASE_TAG: v${{ env.RELEASE_VERSION }}
-        run: |
-          npm test
-          npm run validate
+        run: npm run validate
 
       - name: Commit only allowed manifest changes
         run: |

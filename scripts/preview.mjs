@@ -16,30 +16,35 @@ const planner = {
   agentDisplayName: 'Aro · Project Planner',
   agentDescription: 'Turns the request into an implementation and validation plan',
   model: 'GPT-5.2',
+  domain: 'Architecture',
 };
 const implementer = {
   agentId: 'implementer-01',
   agentDisplayName: 'Aro · Implementation Specialist',
   agentDescription: 'Implements the planned preview behavior',
   model: 'GPT-5.2-Codex',
+  domain: 'Code',
 };
 const validator = {
   agentId: 'validator-01',
   agentDisplayName: 'Aro · Validation Specialist',
-  agentDescription: 'Runs focused tests, lint, and API smoke checks',
+  agentDescription: 'Runs lint, validation, and API smoke checks',
   model: 'Claude Sonnet 4.5',
+  domain: 'Research',
 };
 const securityAuditor = {
   agentId: 'security-auditor-01',
   agentDisplayName: 'Aro · Security Auditor',
   agentDescription: 'Checks the simulated change for unsafe behavior',
   model: 'Gemini 3 Pro',
+  domain: 'Security',
 };
 const judge = {
   agentId: 'quality-judge-01',
   agentDisplayName: 'Quality Judge',
   agentDescription: 'Reviews the completed work and the failed audit',
   model: 'GPT-5.2',
+  domain: 'Business',
 };
 
 function statusStep(agent, extra = {}) {
@@ -48,11 +53,13 @@ function statusStep(agent, extra = {}) {
     weight: 1,
     data: {
       agentId: agent.agentId,
+      parentAgentId: 'aro-coordinator',
       name: agent.agentDisplayName,
       status: 'running',
       role: 'specialist',
       task: agent.agentDescription,
       model: agent.model,
+      domain: agent.domain,
       detail: agent.agentDescription,
       ...extra,
     },
@@ -119,7 +126,7 @@ export const previewScenario = Object.freeze([
   statusStep(validator, {
     stage: 'dispatch',
     task: 'Dispatching validation',
-    detail: 'Preparing tests and API transition checks',
+    detail: 'Preparing validation and API transition checks',
   }),
   { type: 'subagent.started', weight: 1, agentId: validator.agentId, data: validator },
   statusStep(securityAuditor, {
@@ -151,8 +158,8 @@ export const previewScenario = Object.freeze([
     data: {
       agentId: validator.agentId,
       toolName: 'powershell',
-      command: 'npm test && npm run lint && npm run validate',
-      description: 'Running tests, lint, validation, and state smoke checks',
+      command: 'npm run lint && npm run validate',
+      description: 'Running lint, validation, and state smoke checks',
       model: validator.model,
     },
   },
@@ -167,6 +174,7 @@ export const previewScenario = Object.freeze([
     weight: 1,
     data: {
       agentId: judge.agentId,
+      parentAgentId: 'aro-coordinator',
       name: judge.agentDisplayName,
       status: 'running',
       role: 'judge',
@@ -291,18 +299,27 @@ export const previewScenarios = Object.freeze({
     },
   ]),
   'all-idle': Object.freeze([
-    ...['aro-coordinator', 'planner-01', 'implementer-01', 'validator-01']
-      .map((agentId, index) => ({
+    ...[
+      ['aro-coordinator', 'Aro'],
+      ['planner-01', 'Architecture'],
+      ['implementer-01', 'Code'],
+      ['validator-01', 'Research'],
+    ]
+      .map(([agentId, domain], index) => ({
         type: 'agent.status',
         weight: 1,
         data: {
           agentId,
+          ...(agentId === 'aro-coordinator'
+            ? {}
+            : { parentAgentId: 'aro-coordinator' }),
           name: agentId === 'aro-coordinator' ? 'Aro' : `Idle Agent ${index}`,
           status: 'idle',
           role: agentId === 'aro-coordinator' ? 'coordinator' : 'specialist',
           stage: 'dispatch',
           task: 'Waiting for work',
           detail: 'All-idle preview scenario',
+          domain: index === 0 ? 'General' : domain,
         },
       })),
   ]),

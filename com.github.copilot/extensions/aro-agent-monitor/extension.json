@@ -20,6 +20,11 @@
                 "minLength": 1,
                 "maxLength": 128
               },
+              "parentAgentId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              },
               "name": {
                 "type": "string",
                 "minLength": 1,
@@ -48,6 +53,21 @@
               "stage": {
                 "type": "string",
                 "enum": ["route", "dispatch", "running", "review", "done"]
+              },
+              "domain": {
+                "type": "string",
+                "enum": [
+                  "Code",
+                  "Research",
+                  "Architecture",
+                  "Infrastructure",
+                  "Security",
+                  "Business",
+                  "General",
+                  "Data",
+                  "AI",
+                  "Content"
+                ]
               }
             },
             "required": ["agentId", "name", "status"]

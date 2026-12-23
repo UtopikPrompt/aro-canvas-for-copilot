@@ -208,11 +208,11 @@ if (!fs.existsSync(extensionRoot) || !fs.statSync(extensionRoot).isDirectory()) 
     if (fs.existsSync(runtimePath) && Array.isArray(declaration.canvases)) {
       try {
         const runtimeModule = await import(pathToFileURL(path.resolve(runtimePath)).href);
-        class TestCanvasError extends Error {}
+        class StubCanvasError extends Error {}
         const runtime = runtimeModule.createCanvasRuntime({
           AgentMonitor: class {},
           MonitorServer: class {},
-          CanvasError: TestCanvasError,
+          CanvasError: StubCanvasError,
         });
         const bound = runtimeModule.bindCanvasDeclarations({
           canvases: declaration.canvases,
