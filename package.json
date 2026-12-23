@@ -1,7 +1,7 @@
 {
   "name": "aro-canvas-for-copilot",
   "description": "Tooling for the Aro Agent Monitor canvas Agent Plugin.",
-  "version": "0.1.6",
+  "version": "0.1.7",
   "private": true,
   "type": "module",
   "repository": {
