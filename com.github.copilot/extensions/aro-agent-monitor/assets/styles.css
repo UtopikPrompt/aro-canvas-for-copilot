@@ -46,6 +46,86 @@ h2 {
   margin-bottom: 0;
 }
 
+.eyebrow {
+  margin-bottom: 0.25rem;
+  color: LinkText;
+  font-size: 0.78rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.safety-panel {
+  margin-block: 1.25rem;
+  padding: clamp(0.9rem, 2vw, 1.25rem);
+  border: 1px solid color-mix(in srgb, #238b79 55%, GrayText);
+  border-radius: 0.85rem;
+  background: color-mix(in srgb, Canvas 91%, #52e2c3 9%);
+}
+
+.safety-heading {
+  align-items: flex-start;
+}
+
+.safety-authority {
+  display: grid;
+  gap: 0.15rem;
+  margin: 0;
+  padding: 0.55rem 0.7rem;
+  border: 1px solid color-mix(in srgb, #238b79 55%, transparent);
+  border-radius: 0.55rem;
+  color: CanvasText;
+  font-size: 0.78rem;
+  text-align: right;
+}
+
+.safety-authority strong {
+  color: #087563;
+}
+
+.safety-description {
+  margin: 0.75rem 0 0;
+  color: color-mix(in srgb, CanvasText 78%, GrayText);
+  font-size: 0.86rem;
+}
+
+.safety-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(13rem, 100%), 1fr));
+  gap: 0.65rem;
+  margin: 0.85rem 0 0;
+}
+
+.safety-item {
+  min-width: 0;
+  padding: 0.7rem 0.75rem;
+  border: 1px solid color-mix(in srgb, GrayText 35%, transparent);
+  border-radius: 0.55rem;
+  background: color-mix(in srgb, Canvas 92%, transparent);
+}
+
+.safety-item dt {
+  margin: 0 0 0.3rem;
+  color: GrayText;
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.035em;
+  text-transform: uppercase;
+}
+
+.safety-item dd {
+  margin: 0;
+  font-size: 0.88rem;
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+
+.safety-missing {
+  color: GrayText;
+  font-style: italic;
+  font-weight: 500;
+}
+
 .report-panel {
   margin-block: 1.25rem;
   padding: 1rem;
@@ -480,6 +560,14 @@ summary {
 }
 
 @media (max-width: 32rem) {
+  .safety-heading {
+    flex-direction: column;
+  }
+
+  .safety-authority {
+    width: 100%;
+    text-align: left;
+  }
   .office-heading {
     align-items: flex-start;
     flex-direction: column;

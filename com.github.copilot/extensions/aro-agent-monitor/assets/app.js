@@ -18,6 +18,7 @@ const updatedAt = document.querySelector('#updated-at');
 const officeSummary = document.querySelector('#office-summary');
 const canvas = document.querySelector('#office-canvas');
 const openDetails = new Set();
+const safetyProjection = document.querySelector('#operational-safety');
 let selectedAgentId = '';
 let localUpdateSequence = 0;
 let appliedUpdateOrder = EMPTY_UPDATE_ORDER;
@@ -86,6 +87,44 @@ function selectAgent(agentId, { focus = false } = {}) {
   }
 }
 
+function safetyDisplay(value) {
+  if (value === true) return 'Yes';
+  if (value === false) return 'No';
+  return typeof value === 'string' && value.trim() ? value : 'Not provided';
+}
+
+function renderOperationalSafety(projection) {
+  const value = projection && typeof projection === 'object' ? projection : {};
+  const items = [
+    ['Scope', value.scope],
+    ['Release', value.release],
+    ['Kill switch verified', value.killSwitch?.verified],
+    ['Kill switch active', value.killSwitch?.active],
+    ['Kill switch revision', value.killSwitch?.revision],
+    ['Kill switch fresh', value.killSwitch?.fresh],
+    ['Kill switch observed', value.killSwitch?.observed],
+    ['Telemetry assessment', value.telemetry?.assessment],
+    ['Drift state', value.drift?.state],
+    ['Revalidation state', value.revalidation?.state],
+    ['Canary state', value.canary?.state],
+    ['Canary reason', value.canary?.reason],
+    ['Baseline verified', value.baseline?.verified],
+    ['Baseline ref', value.baseline?.ref],
+  ];
+  safetyProjection.replaceChildren(
+    ...items.map(([label, content]) => {
+      const item = document.createElement('div');
+      item.className = 'safety-item';
+      const term = document.createElement('dt');
+      term.textContent = label;
+      const description = document.createElement('dd');
+      description.textContent = safetyDisplay(content);
+      if (description.textContent === 'Not provided') description.className = 'safety-missing';
+      item.append(term, description);
+      return item;
+    }),
+  );
+}
 function render(snapshot) {
   const allAgents = normalizeAgentHierarchy(snapshot.agents);
   const activeElement = document.activeElement;
@@ -102,6 +141,7 @@ function render(snapshot) {
 
   selectedAgentId = visibleSelection(selectedAgentId, allAgents);
   office.select(selectedAgentId);
+  renderOperationalSafety(snapshot.operationalSafety);
 
   limitation.textContent = snapshot.limitation || '';
   updatedAt.textContent = snapshot.updatedAt ? `Updated ${timeLabel(snapshot.updatedAt)}` : '';

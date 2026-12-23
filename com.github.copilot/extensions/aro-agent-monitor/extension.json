@@ -5,12 +5,12 @@
     {
       "id": "aro-agent-monitor",
       "displayName": "Aro Agent Monitor",
-      "description": "Shows running agents from session events and validated status reports.",
+      "description": "Shows running agents and a read-only operational-safety projection from in-memory, sanitized data.",
       "icon": "./icon.png",
       "actions": [
         {
           "name": "update_agent_status",
-          "description": "Reports or updates one agent's current status.",
+          "description": "Reports or updates one agent's display-only status; it cannot update operational safety state.",
           "inputSchema": {
             "type": "object",
             "additionalProperties": false,
@@ -75,7 +75,7 @@
         },
         {
           "name": "refresh_status",
-          "description": "Returns the monitor's current agent snapshot."
+          "description": "Returns the monitor's current in-memory display snapshot without refreshing or changing operational state."
         }
       ]
     }
