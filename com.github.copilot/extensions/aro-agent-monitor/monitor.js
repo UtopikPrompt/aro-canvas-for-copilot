@@ -23,7 +23,7 @@ export const AGENT_DOMAINS = Object.freeze([
 const allowedDomains = new Set(AGENT_DOMAINS);
 const stageRanks = new Map([...allowedStages].map((stage, index) => [stage, index]));
 const limitation =
-  'Aro is shown as the local coordinator. This host exposes no authoritative live-agent registry for older or cross-session agents; live Specialist and Judge events are labelled separately from the moment the monitor opens.';
+  'Aro is the locally seeded coordinator, not a detected root-session identity. Agent names and models are shown only from explicit event fields; otherwise they are unknown. The host exposes no authoritative root-session custom-agent identity and no authoritative live-agent registry for older or cross-session agents.';
 
 function cleanString(value, field, maxLength, { required = false } = {}) {
   if (value === undefined && !required) return undefined;
@@ -63,7 +63,7 @@ export function terminalAgentExpired(agent, now = Date.now()) {
   if (
     !agent
     || !isTerminalAgentStatus(agent.status)
-    || agent.role === 'coordinator'
+    || (agent.role === 'coordinator' && !agent.parentAgentId)
     || isCoordinatorIdentity(agent)
   ) return false;
   const completedAt = Date.parse(agent.completedAt || agent.updatedAt || '');
@@ -71,7 +71,8 @@ export function terminalAgentExpired(agent, now = Date.now()) {
     && now - completedAt >= TERMINAL_RETENTION_MS;
 }
 
-function isCoordinatorIdentity({ agentId, name } = {}) {
+function isCoordinatorIdentity({ agentId, name, parentAgentId } = {}) {
+  if (typeof parentAgentId === 'string' && parentAgentId.trim()) return false;
   const normalizedId = typeof agentId === 'string' ? agentId.trim().toLowerCase() : '';
   const normalizedName = normalizeAgentName(name, '').toLowerCase();
   return (
@@ -80,8 +81,8 @@ function isCoordinatorIdentity({ agentId, name } = {}) {
   );
 }
 
-export function inferAgentRole({ agentId, name } = {}) {
-  if (isCoordinatorIdentity({ agentId, name })) {
+export function inferAgentRole({ agentId, name, parentAgentId } = {}) {
+  if (isCoordinatorIdentity({ agentId, name, parentAgentId })) {
     return 'coordinator';
   }
   const identity = `${agentId || ''} ${normalizeAgentName(name, '')}`.trim().toLowerCase();
@@ -684,6 +685,20 @@ function directSubagentIdentity(event) {
   return subagentIdentityCandidates(event)[0];
 }
 
+function eventParentAgentId(event, agentId) {
+  const data = event?.data ?? {};
+  const explicitParentAgentId =
+    typeof data.parentAgentId === 'string'
+      ? data.parentAgentId.trim()
+      : typeof event?.parentAgentId === 'string'
+        ? event.parentAgentId.trim()
+        : '';
+  if (explicitParentAgentId) return explicitParentAgentId;
+  const eventAgentId =
+    typeof event?.agentId === 'string' ? event.agentId.trim() : '';
+  return eventAgentId && eventAgentId !== agentId ? eventAgentId : undefined;
+}
+
 function eventExplicitlyIdentifiesSubagent(event) {
   const data = event?.data ?? {};
   if (
@@ -719,38 +734,40 @@ function eventExplicitlyIdentifiesSubagent(event) {
   if (typeof eventType === 'string' && /subagent/i.test(eventType)) return true;
   const eventAgentId =
     typeof event?.agentId === 'string' ? event.agentId.trim() : '';
-  const name = data.agentDisplayName || data.agentName || data.name;
+  const name = explicitSessionAgentName(event);
   return Boolean(
     eventAgentId
     && typeof name === 'string'
     && name.trim()
-    && inferAgentRole({ agentId: eventAgentId, name }) !== 'coordinator',
+    && inferAgentRole({
+      agentId: eventAgentId,
+      name,
+      parentAgentId: eventParentAgentId(event, eventAgentId),
+    }) !== 'coordinator',
   );
 }
 
 function sessionEventAgentName(
   event,
-  { agentId, existing, coordinatorEvent = false, isSubagent = false } = {},
+  { existing } = {},
 ) {
-  if (
-    coordinatorEvent
-    || (
-      !isSubagent
-      && (
-        existing?.role === 'coordinator'
-        || isCoordinatorIdentity({ agentId })
-      )
-    )
-  ) {
-    return existing?.name || 'Aro';
-  }
+  return explicitSessionAgentName(event) ?? existing?.name;
+}
+
+function explicitSessionAgentName(event) {
   const data = event?.data ?? {};
-  return normalizeAgentName(
-    data.agentDisplayName
-    || data.agentName
-    || existing?.name
-    || (agentId === 'aro' ? 'Aro' : 'Agent'),
-  );
+  return [data.agentDisplayName, data.agentName]
+    .find((value) => typeof value === 'string' && value.trim());
+}
+
+function explicitSessionAgentModel(event) {
+  const value = event?.data?.model;
+  return typeof value === 'string' && value.trim() ? value : undefined;
+}
+
+function sessionEventHasExplicitIdentity(event) {
+  return explicitSessionAgentName(event) !== undefined
+    || explicitSessionAgentModel(event) !== undefined;
 }
 
 function detailedActivityFromEvent(event, kind, summary) {
@@ -900,13 +917,12 @@ export class AgentMonitor {
       );
       if (initialSessionState) this.#setSessionState(initialSessionState);
 
-      for (const type of [
-        'session.running',
-        'session.started',
-        'session.resumed',
-      ]) {
+      for (const type of ['session.running', 'session.resumed']) {
         subscribe(type, (event) => this.#setSessionState('running', event));
       }
+      subscribe('session.started', (event) => {
+        this.#setSessionState('running', event, { newSession: true });
+      });
       for (const type of [
         'session.stopped',
         'session.cancelled',
@@ -941,6 +957,7 @@ export class AgentMonitor {
           && inferAgentRole({
             agentId,
             name: data.agentDisplayName || data.agentName || existing?.name,
+            parentAgentId: eventParentAgentId(event, agentId),
           }) === 'coordinator';
         const eventAgentId =
           typeof event?.agentId === 'string' ? event.agentId.trim() : '';
@@ -967,10 +984,11 @@ export class AgentMonitor {
           agentId,
           existing,
           coordinatorEvent,
+          isSubagent: !coordinatorEvent,
         });
         const action = name === 'Aro'
           ? 'Starting coordination'
-          :           `Dispatching ${name}`;
+          : `Dispatching ${name || 'agent'}`;
         const activity = redactSensitiveActivity(data.agentDescription || action);
         this.#setAgent({
           agentId,
@@ -978,23 +996,26 @@ export class AgentMonitor {
           status: 'running',
           role: inferAgentRole({
             agentId,
-            name: data.agentDisplayName || data.agentName || 'Agent',
+            name: name || 'Agent',
+            parentAgentId,
           }),
           domain: inferAgentDomain({
             ...data,
             agentId,
-            name: data.agentDisplayName || data.agentName || 'Agent',
+            name: name || 'Agent',
             task: data.agentDescription || activity,
           }),
-          stage: 'running',
+          stage: coordinatorEvent ? 'running' : 'dispatch',
           task: action,
-          model: data.model,
+          model: explicitSessionAgentModel(event) ?? existing?.model,
           detail: activity,
           activityHistory: appendActivityHistory(existing?.activityHistory, {
             kind: 'agent',
             text: activity,
           }),
-          source: 'session-event',
+          source: sessionEventHasExplicitIdentity(event)
+            ? 'session-event'
+            : existing?.source || 'session-event',
           startedAt: event.timestamp || new Date().toISOString(),
           ...(existing?.parentAgentId || parentAgentId
             ? { parentAgentId: existing?.parentAgentId || parentAgentId }
@@ -1024,6 +1045,7 @@ export class AgentMonitor {
                 data.agentDisplayName
                 || data.agentName
                 || existing?.name,
+              parentAgentId: eventParentAgentId(event, agentId),
             }) === 'coordinator';
           const eventAgentId =
             typeof event?.agentId === 'string' ? event.agentId.trim() : '';
@@ -1053,6 +1075,7 @@ export class AgentMonitor {
             agentId,
             existing,
             coordinatorEvent,
+            isSubagent: !coordinatorEvent,
           });
           this.#setAgent({
             ...existing,
@@ -1063,10 +1086,11 @@ export class AgentMonitor {
               existing?.role ||
               inferAgentRole({
                 agentId,
-                name: data.agentDisplayName || data.agentName || existing?.name || 'Agent',
+                name: name || 'Agent',
+                parentAgentId,
               }),
             stage: deriveAgentStage(nextStatus),
-            model: data.model || existing?.model,
+            model: explicitSessionAgentModel(event) ?? existing?.model,
             task:
               nextStatus === 'completed'
                 ? existing?.task || `Finished ${existing?.name || 'agent'}`
@@ -1089,7 +1113,9 @@ export class AgentMonitor {
                     : `Stopped ${existing?.name || 'agent'}`,
               },
             ),
-            source: 'session-event',
+            source: sessionEventHasExplicitIdentity(event)
+              ? 'session-event'
+              : existing?.source || 'session-event',
             completedAt: event.timestamp || new Date().toISOString(),
             ...(existing?.parentAgentId || parentAgentId
               ? { parentAgentId: existing?.parentAgentId || parentAgentId }
@@ -1137,7 +1163,11 @@ export class AgentMonitor {
             : 'running',
           role:
             existing?.role
-            ?? (agentId === 'aro' ? 'coordinator' : inferAgentRole({ agentId, name })),
+            ?? (
+              agentId === 'aro' && !parentAgentId
+                ? 'coordinator'
+                : inferAgentRole({ agentId, name, parentAgentId })
+            ),
           stage: existing?.stage === 'done' ? 'done' : 'running',
           task: completed ? existing?.task || activity : activity,
           detail: completed ? existing?.detail || detailText : detailText,
@@ -1150,8 +1180,10 @@ export class AgentMonitor {
             matchKind,
             replaceActive: failed,
           }),
-          model: data.model || existing?.model,
-          source: existing?.source || 'session-event',
+          model: explicitSessionAgentModel(event) ?? existing?.model,
+          source: sessionEventHasExplicitIdentity(event)
+            ? 'session-event'
+            : existing?.source || 'session-event',
           startedAt: existing?.startedAt || event?.timestamp || new Date().toISOString(),
           completedAt:
             existing?.status === 'completed' || existing?.status === 'failed'
@@ -1261,6 +1293,7 @@ export class AgentMonitor {
       inferAgentRole({
         agentId: directAgentId,
         name: data.agentDisplayName || data.agentName || '',
+        parentAgentId: eventParentAgentId(event, directAgentId),
       }) === 'coordinator'
     ) {
       return this.#coordinatorAgentId() || directAgentId;
@@ -1271,7 +1304,7 @@ export class AgentMonitor {
   #coordinatorAgentId() {
     const coordinators = [...this.agents.values()]
       .filter((agent) =>
-        agent?.role === 'coordinator'
+        (agent?.role === 'coordinator' && !agent?.parentAgentId)
         || isCoordinatorIdentity(agent));
     return coordinators.find(({ agentId }) => agentId === 'aro')?.agentId
       ?? coordinators[0]?.agentId;
@@ -1289,18 +1322,7 @@ export class AgentMonitor {
   }
 
   #rememberSubagent(event, agentId) {
-    const data = event?.data ?? {};
-    const eventAgentId =
-      typeof event?.agentId === 'string' ? event.agentId.trim() : '';
-    const explicitParentAgentId =
-      typeof data.parentAgentId === 'string'
-        ? data.parentAgentId.trim()
-        : typeof event?.parentAgentId === 'string'
-          ? event.parentAgentId.trim()
-          : '';
-    const parentAgentId =
-      explicitParentAgentId
-      || (eventAgentId && eventAgentId !== agentId ? eventAgentId : '');
+    const parentAgentId = eventParentAgentId(event, agentId);
     this.subagentChildren.add(agentId);
     this.subagentAliases.set(agentId, agentId);
     for (const candidate of subagentIdentityCandidates(event)) {
@@ -1349,6 +1371,7 @@ export class AgentMonitor {
         inferAgentRole({
           agentId,
           name: data.agentDisplayName || data.agentName || '',
+          parentAgentId: eventParentAgentId(event, agentId),
         }) === 'coordinator'
       ) {
         return {
@@ -1378,6 +1401,7 @@ export class AgentMonitor {
         inferAgentRole({
           agentId: eventAgentId,
           name: data.agentDisplayName || data.agentName || '',
+          parentAgentId: eventParentAgentId(event, eventAgentId),
         }) === 'coordinator'
       ) {
         const coordinatorId = this.#coordinatorAgentId();
@@ -1408,10 +1432,27 @@ export class AgentMonitor {
     const previousUpdate = Date.parse(this.updatedAt);
     const now = new Date(Math.max(Date.now(), previousUpdate || 0)).toISOString();
     const existing = this.agents.get(record.agentId);
-    const role =
+    if (
+      this.sessionState === 'idle'
+      && record.source === 'session-event'
+      && record.status === 'running'
+      && !isTerminalAgentStatus(existing?.status)
+    ) {
+      this.sessionState = 'running';
+    }
+    const inferredRole = inferAgentRole({
+      agentId: record.agentId,
+      name: record.name,
+      parentAgentId: record.parentAgentId ?? existing?.parentAgentId,
+    });
+    const requestedRole =
       record.role ??
       existing?.role ??
-      inferAgentRole({ agentId: record.agentId, name: record.name });
+      inferredRole;
+    const role =
+      (record.parentAgentId ?? existing?.parentAgentId) && requestedRole === 'coordinator'
+        ? inferredRole
+        : requestedRole;
     const domain =
       record.domain ??
       existing?.domain ??
@@ -1467,9 +1508,29 @@ export class AgentMonitor {
     this.#notify();
   }
 
-  #setSessionState(state, event) {
+  #synchronizeRootSessionModel(event, { clearIfMissing = false } = {}) {
+    const model = explicitSessionAgentModel(event);
+    if (model === undefined && !clearIfMissing) return;
+    const coordinatorId = this.#coordinatorAgentId();
+    if (!coordinatorId) return;
+    const coordinator = this.agents.get(coordinatorId);
+    if (!coordinator) return;
+    if (model !== undefined && coordinator.model === model) return;
+    if (model === undefined && !Object.hasOwn(coordinator, 'model')) return;
+    const next = { ...coordinator };
+    if (model === undefined) delete next.model;
+    else next.model = model;
+    this.#setAgent(next, { explicitStage: true });
+  }
+
+  #setSessionState(state, event, { newSession = false } = {}) {
     const normalized = normalizeSessionState(state);
     if (!normalized) return;
+    this.#synchronizeRootSessionModel(event, { clearIfMissing: newSession });
+    if (
+      ['completed', 'cancelled'].includes(this.sessionState)
+      && !['completed', 'cancelled'].includes(normalized)
+    ) return;
     const timestamp = event?.timestamp || new Date().toISOString();
     this.sessionState = normalized;
     if (normalized === 'running') {
@@ -1490,7 +1551,7 @@ export class AgentMonitor {
         detail: normalized === 'cancelled'
           ? 'Session stopped'
           : agent.detail,
-        source: 'session-event',
+        source: agent.source || 'session-event',
         completedAt: terminal ? timestamp : undefined,
         updatedAt: timestamp,
       }, { explicitStage: true });
@@ -1504,7 +1565,10 @@ export class AgentMonitor {
 
   #scheduleTerminalRemoval(agent) {
     const existingTimer = this.terminalTimers.get(agent.agentId);
-    if (agent?.role === 'coordinator' || isCoordinatorIdentity(agent)) {
+    if (
+      (agent?.role === 'coordinator' && !agent?.parentAgentId)
+      || isCoordinatorIdentity(agent)
+    ) {
       if (existingTimer) clearTimeout(existingTimer);
       this.terminalTimers.delete(agent.agentId);
       return;

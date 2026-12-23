@@ -26,3 +26,34 @@ export function visibleSelection(selectedAgentId, visibleAgents) {
     ? selectedAgentId
     : '';
 }
+
+export function explicitAgentModel(agent) {
+  const model = agent?.model;
+  return typeof model === 'string' && model.trim() ? model.trim() : '';
+}
+
+const TERMINAL_STATUSES = new Set(['completed', 'failed', 'cancelled']);
+
+export function formatElapsed(milliseconds) {
+  const totalSeconds = Math.max(0, Math.floor((Number(milliseconds) || 0) / 1000));
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const seconds = totalSeconds % 60;
+  if (hours) return `${hours}h ${String(minutes).padStart(2, '0')}m`;
+  if (minutes) return `${minutes}m ${String(seconds).padStart(2, '0')}s`;
+  return `${seconds}s`;
+}
+
+// Running agents report a live elapsed time from their start; finished agents
+// report their fixed duration; idle or unstarted agents have no meaningful one.
+export function agentElapsed(agent, now = Date.now()) {
+  const startedAt = Date.parse(agent?.startedAt);
+  if (Number.isNaN(startedAt)) return null;
+  if (agent.status === 'running') {
+    return { live: true, since: startedAt, milliseconds: Math.max(0, now - startedAt) };
+  }
+  if (!TERMINAL_STATUSES.has(agent.status)) return null;
+  const endedAt = Date.parse(agent.completedAt || agent.updatedAt);
+  if (Number.isNaN(endedAt)) return null;
+  return { live: false, since: startedAt, milliseconds: Math.max(0, endedAt - startedAt) };
+}

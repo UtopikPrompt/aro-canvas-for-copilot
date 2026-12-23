@@ -2,8 +2,12 @@
 
 **Aro Agent Monitor** is the `aro-agent-monitor` Copilot canvas. It turns
 observed session events and explicitly reported agent statuses into an animated
-isometric workflow office. The office shows a running count and agent cards with
-each agent's task, details, role, stage, model, and status.
+isometric workflow office. The office shows a running count and agent cards. Each
+card shows the agent's name, status, task, current activity, model, elapsed time,
+and last update; task and activity text is shown once rather than repeated. A
+collapsible **Details** section holds the domain, role, stage, source, and ID.
+Elapsed time runs live for running agents and shows the final duration for
+finished ones. Missing names and models display as **Unknown**.
 
 > **This canvas observes agent activity; it does not orchestrate agents.**
 > It does not create, route, invoke, dispatch, pause, or stop agents. Aro's
@@ -47,15 +51,30 @@ The canvas also exposes `update_agent_status` and `refresh_status` actions.
 agent. Its reports are **schema-validated** for permitted fields, lengths, and
 values. They are not independently verified claims that an agent or tool ran.
 
-Role, stage, model, task, and domain values come from the event when available.
-When metadata is incomplete, the monitor infers display values from agent names,
-tasks, and details. These inferred values describe how the office renders the
-activity, not who owns or controls the workflow.
+Agent identity is intentionally evidence-backed:
+
+- Production event handlers preserve `event.data.agentDisplayName`, then
+  `event.data.agentName`, exactly when supplied.
+- Production event handlers preserve `event.data.model` exactly when supplied.
+- Missing names and models remain unknown. The monitor does not derive them
+  from agent or tool-call IDs, roles, stages, task/detail text, `agent_type`,
+  tool arguments, or the locally seeded Aro coordinator.
+- Aro is a local coordinator seed and is not treated as a detected root-session
+  agent identity.
+- No production custom-agent identity field is currently available. The
+  monitor therefore does not guess or expose a custom-agent name.
+
+Role, stage, task, and domain values may use display inference from available
+event metadata. These inferred presentation values describe how the office
+renders activity; they do not establish agent, model, or custom-agent identity.
 
 ## Visibility and retention
 
 - The production monitor represents the current Copilot session and events
   observed after the canvas attaches.
+- There is no authoritative root-session agent, model, or custom-agent schema
+  in the subscribed production events. This limitation cannot be removed by
+  inferring identity from preview metadata or textual clues.
 - The Copilot host does not expose an authoritative registry for older or
   cross-session agents.
 - Idle agents can be hidden in the UI.

@@ -1,4 +1,4 @@
-import { cp, mkdir, readFile, readdir, rename, rm } from "node:fs/promises";
+import { copyFile, mkdir, readFile, readdir, rm } from "node:fs/promises";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -9,6 +9,7 @@ const defaultWorkspaceRoot = path.resolve(path.dirname(scriptPath), "..");
 
 export async function installWorkspaceCanvas({
   workspaceRoot = defaultWorkspaceRoot,
+  reloadCanvas,
 } = {}) {
   const source = path.join(
     workspaceRoot,
@@ -23,21 +24,17 @@ export async function installWorkspaceCanvas({
     ".task-temp",
     `workspace-canvas-${process.pid}-${randomUUID()}`,
   );
-  const staged = path.join(taskRoot, "staged");
-  const backup = path.join(taskRoot, "backup");
   const lock = path.join(
     workspaceRoot,
     ".task-temp",
     "workspace-canvas-install.lock",
   );
-  let destinationMoved = false;
   let lockHeld = false;
-  let preserveTaskRoot = false;
 
   await validateCanvasSource(source);
   if (await directoriesEqual(source, destination)) {
     console.log(`Installed ${canvasName} is already current at ${destination}`);
-    return;
+    return { changed: false, destination, reloaded: false };
   }
 
   await mkdir(path.dirname(taskRoot), { recursive: true });
@@ -55,41 +52,56 @@ export async function installWorkspaceCanvas({
   }
 
   try {
-    await cp(source, staged, { recursive: true });
-    try {
-      await rename(destination, backup);
-      destinationMoved = true;
-    } catch (error) {
-      if (error?.code !== "ENOENT") throw error;
-    }
-
-    try {
-      await rename(staged, destination);
-    } catch (error) {
-      if (destinationMoved) {
-        try {
-          await rename(backup, destination);
-          destinationMoved = false;
-        } catch (rollbackError) {
-          preserveTaskRoot = true;
-          throw new AggregateError(
-            [error, rollbackError],
-            `Installation failed and the previous canvas could not be restored. Backup preserved at ${backup}`,
-          );
-        }
-      }
-      throw error;
-    }
+    await mkdir(destination, { recursive: true });
+    await syncDirectories(source, destination);
   } finally {
-    if (!preserveTaskRoot) {
-      await rm(taskRoot, { recursive: true, force: true });
-    }
+    await rm(taskRoot, { recursive: true, force: true });
     if (lockHeld) {
       await rm(lock, { recursive: true, force: true });
     }
   }
 
   console.log(`Installed ${canvasName} into ${destination}`);
+  let reloaded = false;
+  if (typeof reloadCanvas === "function") {
+    try {
+      await reloadCanvas({ canvasName, destination, workspaceRoot });
+      reloaded = true;
+    } catch (error) {
+      console.warn(
+        `The canvas was installed, but the provider reload could not be triggered: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+    }
+  }
+  return { changed: true, destination, reloaded };
+}
+
+async function syncDirectories(source, destination) {
+  const sourceEntries = await readdir(source, { withFileTypes: true });
+  const destinationEntries = await readdir(destination, { withFileTypes: true });
+  const sourceNames = new Set(sourceEntries.map((entry) => entry.name));
+
+  for (const destinationEntry of destinationEntries) {
+    if (!sourceNames.has(destinationEntry.name)) {
+      await rm(path.join(destination, destinationEntry.name), {
+        recursive: destinationEntry.isDirectory(),
+        force: true,
+      });
+    }
+  }
+
+  for (const sourceEntry of sourceEntries) {
+    const sourcePath = path.join(source, sourceEntry.name);
+    const destinationPath = path.join(destination, sourceEntry.name);
+    if (sourceEntry.isDirectory()) {
+      await mkdir(destinationPath, { recursive: true });
+      await syncDirectories(sourcePath, destinationPath);
+    } else if (sourceEntry.isFile()) {
+      await copyFile(sourcePath, destinationPath);
+    }
+  }
 }
 
 async function directoriesEqual(left, right) {

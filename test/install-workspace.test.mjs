@@ -142,3 +142,43 @@ test("workspace installer rejects a concurrent stale-canvas installation", async
     1,
   );
 });
+
+test("workspace installer reports changed installs and triggers an optional reload hook", async (t) => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "aro-workspace-install-reload-"));
+  t.after(() => rm(workspace, { recursive: true, force: true }));
+
+  const source = path.join(
+    workspace,
+    "com.github.copilot",
+    "extensions",
+    "aro-agent-monitor",
+  );
+  await mkdir(path.join(source, "assets"), { recursive: true });
+  await writeFile(
+    path.join(source, "extension.json"),
+    JSON.stringify({
+      version: 1,
+      initialization: "module",
+      canvases: [{ id: "aro-agent-monitor" }],
+    }),
+  );
+  await writeFile(path.join(source, "extension.mjs"), "export {};\n");
+
+  let reloadInput;
+  const result = await installWorkspaceCanvas({
+    workspaceRoot: workspace,
+    reloadCanvas: async (input) => {
+      reloadInput = input;
+    },
+  });
+
+  assert.equal(result.changed, true);
+  assert.equal(result.reloaded, true);
+  assert.equal(reloadInput.canvasName, "aro-agent-monitor");
+  assert.equal(reloadInput.destination, path.join(
+    workspace,
+    ".github",
+    "extensions",
+    "aro-agent-monitor",
+  ));
+});

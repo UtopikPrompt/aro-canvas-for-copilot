@@ -210,12 +210,25 @@ test('debug configurations install the real canvas and keep the simulator separa
   const install = tasks.tasks.find(
     (task) => task.label === 'Aro: Install Workspace Canvas',
   );
+  const copy = tasks.tasks.find(
+    (task) => task.label === 'Aro: Copy Workspace Canvas',
+  );
+  const reload = tasks.tasks.find(
+    (task) => task.label === 'Aro: Reload Copilot Extension Host',
+  );
 
   assert.equal(installer.program, '${workspaceFolder}/scripts/install-workspace.mjs');
+  assert.equal(installer.postDebugTask, 'Aro: Reload Copilot Extension Host');
+  assert.equal(reload.args.includes('${command:workbench.action.restartExtensionHost}'), true);
   assert.equal(preview.program, '${workspaceFolder}/scripts/preview.mjs');
   assert.equal(preview.preLaunchTask, undefined);
-  assert.equal(install.type, 'npm');
-  assert.equal(install.script, 'install-workspace');
+  assert.equal(install.dependsOrder, 'sequence');
+  assert.deepEqual(install.dependsOn, [
+    'Aro: Copy Workspace Canvas',
+    'Aro: Reload Copilot Extension Host',
+  ]);
+  assert.equal(copy.type, 'npm');
+  assert.equal(copy.script, 'install-workspace');
   assert.equal(install.inAgents, undefined);
   assert.equal(preview.autoAttachChildProcesses, false);
   assert.equal(preview.runtimeExecutable, undefined);

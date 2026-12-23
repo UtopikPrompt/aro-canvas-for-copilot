@@ -10,7 +10,10 @@ can follow who is working, on what, and how it is going.
 
 - **Live workflow office** showing Aro as the coordinator, with specialists and
   judges as they become active.
-- **Agent cards** with each agent's task, role, stage, model, and status.
+- **Agent cards** showing each agent's name, status, task, current activity,
+  model, elapsed time, and last update, with domain, role, stage, source, and ID
+  under **Details**. Names and models read **Unknown** when production events
+  omit them.
 - **Running count** and clear completed, failed, and cancelled states.
 - **Focused view**: idle agents can be hidden, and finished agents stay visible
   briefly before they fade.

@@ -1,8 +1,11 @@
-import { selectedAgentBubbleEntries, WorkflowOffice } from './office.js';
+import { agentCardSummary, normalizeOfficeAgentName, WorkflowOffice } from './office.js';
 import {
   advanceUpdateOrder,
+  agentElapsed,
   EMPTY_UPDATE_ORDER,
+  explicitAgentModel,
   focusScrollBehavior,
+  formatElapsed,
   visibleSelection,
 } from './ui-state.js';
 
@@ -12,6 +15,7 @@ const limitation = document.querySelector('#limitation');
 const updatedAt = document.querySelector('#updated-at');
 const officeSummary = document.querySelector('#office-summary');
 const canvas = document.querySelector('#office-canvas');
+const openDetails = new Set();
 let selectedAgentId = '';
 let localUpdateSequence = 0;
 let appliedUpdateOrder = EMPTY_UPDATE_ORDER;
@@ -34,6 +38,10 @@ function compactCardActivity(value, maxLength = 180) {
   return text.length > maxLength
     ? `${text.slice(0, maxLength - 1).trim()}…`
     : text;
+}
+
+function agentIdentityLabel(agent) {
+  return normalizeOfficeAgentName(agent?.name);
 }
 
 function appendText(parent, tag, text, className) {
@@ -69,6 +77,13 @@ function render(snapshot) {
   const focusWasInAgentList = list.contains(activeElement);
   const focusedAgentId =
     activeElement?.closest?.('[data-agent-id]')?.dataset.agentId || selectedAgentId;
+  const focusWasOnDetailsToggle = Boolean(
+    activeElement?.matches?.('.agent-details > summary'),
+  );
+  const renderedAt = Date.now();
+  for (const agentId of openDetails) {
+    if (!allAgents.some((agent) => agent.agentId === agentId)) openDetails.delete(agentId);
+  }
 
   selectedAgentId = visibleSelection(selectedAgentId, allAgents);
   office.select(selectedAgentId);
@@ -92,14 +107,6 @@ function render(snapshot) {
     ? ''
     : 'Waiting for agent events or status reports.';
 
-  const nameCounts = new Map();
-  for (const agent of allAgents) {
-    const name = String(agent.name || agent.agentId || 'Agent')
-      .replace(/^\s*Aro\s*[·|:—-]\s*/i, '')
-      .trim();
-    nameCounts.set(name, (nameCounts.get(name) || 0) + 1);
-  }
-
   for (const agent of allAgents) {
     const item = document.createElement('li');
     const card = document.createElement('div');
@@ -112,6 +119,7 @@ function render(snapshot) {
     card.setAttribute('aria-pressed', String(agent.agentId === selectedAgentId));
     card.addEventListener('click', () => selectAgent(agent.agentId));
     card.addEventListener('keydown', (event) => {
+      if (event.target !== card) return;
       if (event.key !== 'Enter' && event.key !== ' ') return;
       event.preventDefault();
       selectAgent(agent.agentId);
@@ -119,25 +127,17 @@ function render(snapshot) {
     const title = document.createElement('div');
     title.className = 'agent-title';
     const heading = document.createElement('h3');
-    const baseName = String(agent.name || agent.agentId || 'Agent')
-      .replace(/^\s*Aro\s*[·|:—-]\s*/i, '')
-      .trim();
-    heading.textContent = nameCounts.get(baseName) > 1
-      ? `${baseName} · ${String(agent.agentId).slice(-4)}`
-      : baseName;
+    heading.textContent = agentIdentityLabel(agent);
     title.append(heading);
     appendText(title, 'span', agent.status, 'status');
     card.append(title);
 
-    const task = compactCardActivity(agent.task, 100);
-    const detail = compactCardActivity(agent.detail, 180);
-    appendText(card, 'p', task, 'agent-detail');
-    if (detail && detail !== task) {
-      appendText(card, 'p', detail, 'agent-detail');
-    }
+    const { task, detail, entries } = agentCardSummary(agent);
+    appendText(card, 'p', compactCardActivity(task, 100), 'agent-detail');
+    appendText(card, 'p', compactCardActivity(detail, 180), 'agent-detail');
     const activities = document.createElement('ol');
     activities.className = 'agent-activity-list';
-    for (const entry of selectedAgentBubbleEntries(agent)) {
+    for (const entry of entries) {
       const row = document.createElement('li');
       row.dataset.icon = entry.icon;
       if (entry.completed) row.dataset.completed = 'true';
@@ -156,17 +156,46 @@ function render(snapshot) {
     }
     if (activities.childElementCount) card.append(activities);
 
-    const metadata = [
-      agent.model,
-      `Domain: ${agent.domain || 'General'}`,
-      `Role: ${agent.role || 'specialist'}`,
-      `Stage: ${agent.stage || 'dispatch'}`,
-      `Source: ${agent.source}`,
-      `ID: ${agent.agentId}`,
-    ]
-      .filter(Boolean)
-      .join(' · ');
-    appendText(card, 'p', metadata, 'agent-meta');
+    const meta = document.createElement('p');
+    meta.className = 'agent-meta';
+    const model = explicitAgentModel(agent);
+    if (model) appendText(meta, 'span', `Model: ${model}`);
+    const elapsed = agentElapsed(agent, renderedAt);
+    if (elapsed) {
+      const elapsedLabel = document.createElement('span');
+      elapsedLabel.className = 'agent-elapsed';
+      elapsedLabel.setAttribute('aria-live', 'off');
+      elapsedLabel.textContent = `Elapsed ${formatElapsed(elapsed.milliseconds)}`;
+      if (elapsed.live) elapsedLabel.dataset.elapsedSince = String(elapsed.since);
+      meta.append(elapsedLabel);
+    }
+    const lastUpdate = timeLabel(agent.updatedAt);
+    if (lastUpdate) appendText(meta, 'span', `Updated ${lastUpdate}`);
+    card.append(meta);
+
+    const details = document.createElement('details');
+    details.className = 'agent-details';
+    details.open = openDetails.has(agent.agentId);
+    details.addEventListener('toggle', () => {
+      if (details.open) openDetails.add(agent.agentId);
+      else openDetails.delete(agent.agentId);
+    });
+    appendText(details, 'summary', 'Details');
+    const diagnostics = document.createElement('dl');
+    diagnostics.className = 'agent-diagnostics';
+    for (const [label, value] of [
+      ['Domain', agent.domain || 'General'],
+      ['Role', agent.role || 'specialist'],
+      ['Stage', agent.stage || 'dispatch'],
+      ['Source', agent.source],
+      ['ID', agent.agentId],
+    ]) {
+      if (!value) continue;
+      appendText(diagnostics, 'dt', label);
+      appendText(diagnostics, 'dd', value);
+    }
+    details.append(diagnostics);
+    card.append(details);
     item.append(card);
     list.append(item);
   }
@@ -181,7 +210,19 @@ function render(snapshot) {
     const matching = [...candidates].find(
       (button) => button.closest('[data-agent-id]')?.dataset.agentId === focusedAgentId,
     );
-    if (matching) matching.focus();
+    if (matching) {
+      const toggle = focusWasOnDetailsToggle
+        ? matching.querySelector('.agent-details > summary')
+        : null;
+      (toggle || matching).focus();
+    }
+  }
+}
+
+function refreshElapsed() {
+  const now = Date.now();
+  for (const element of list.querySelectorAll('[data-elapsed-since]')) {
+    element.textContent = `Elapsed ${formatElapsed(now - Number(element.dataset.elapsedSince))}`;
   }
 }
 
@@ -221,4 +262,6 @@ events.addEventListener('message', (event) => {
     // Keep the last valid state if an update is malformed.
   }
 });
+
+setInterval(refreshElapsed, 1000);
 

@@ -19,9 +19,10 @@ implementation from `com.github.copilot/extensions` into
 This makes the same production canvas code available to Copilot in the current
 workspace.
 
-After the install updates the workspace files, reload the Copilot extensions and
-open **Aro Agent Monitor** from the canvas catalog to exercise the real Copilot
-session integration.
+After a source change is installed, both the launch configuration and the
+**Aro: Install Workspace Canvas** task restart the VS Code extension host so
+Copilot provider code reloads. Reopen **Aro Agent Monitor** from the canvas
+catalog if VS Code does not restore the canvas view automatically.
 
 To update the workspace copy without using the debugger, run:
 

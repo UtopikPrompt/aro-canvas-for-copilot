@@ -9,13 +9,18 @@ import {
   decodePngRgba,
 } from '../scripts/sync-robot-sprites.mjs';
 import {
+  CHARACTER_RENDER_SCALE,
+  ROBOT_BODY_DESTINATION_HEIGHT,
   ROBOT_CELL_HEIGHT,
   ROBOT_CELL_WIDTH,
   ROBOT_FRAME_COUNT,
   ROBOT_FRAME_DESCRIPTORS,
   ROBOT_ROW_COUNT,
   ROBOT_SPRITE_ASSETS,
+  robotBodySpriteBounds,
   robotFrameFor,
+  robotSpriteBodyBoundsFor,
+  spriteBodyDestinationFor,
   walkingDirectionForMovement,
 } from '../com.github.copilot/extensions/aro-agent-monitor/assets/office.js';
 
@@ -152,6 +157,70 @@ test('every required action is a separate production PNG with the requested fram
   );
 });
 
+test('per-frame role body metadata normalizes action and walking sheets at one foot anchor', async () => {
+  const selectedAssets = [
+    'robot-task-executing-sprites.png',
+    'robot-search-sprites.png',
+    'robot-read-inspect-sprites.png',
+    'robot-walking-north-sprites.png',
+    'robot-walking-east-sprites.png',
+  ];
+  const renderedHeights = [];
+  const renderedWidths = [];
+  for (const specification of ROBOT_SPRITE_ASSETS) {
+    const output = manifest.outputs.find(({ asset }) => asset === specification.asset);
+    const source = manifest.sources.find(({ id }) => id === output.source);
+    assert.equal(specification.sourceAsset, source.file);
+    assert.deepEqual(
+      specification.sourceColumns,
+      output.frames.map(({ column }) => column),
+    );
+  }
+
+  for (const asset of selectedAssets) {
+    const specification = ROBOT_SPRITE_ASSETS.find((entry) => entry.asset === asset);
+    const decoded = decodePngRgba(await readFile(new URL(
+      `../com.github.copilot/extensions/aro-agent-monitor/assets/${asset}`,
+      import.meta.url,
+    )));
+    const actual = robotBodySpriteBounds(
+      { data: decoded.pixels, width: decoded.width, height: decoded.height },
+      specification.columns,
+      ROBOT_ROW_COUNT,
+    );
+    const metadata = robotSpriteBodyBoundsFor(specification);
+    assert.deepEqual(metadata, actual, `${asset} body metadata`);
+
+    const role = 2;
+    for (let column = 0; column < specification.columns; column += 1) {
+      const body = metadata[role * specification.columns + column];
+      const destination = spriteBodyDestinationFor(
+        body,
+        body,
+        700,
+        800,
+        ROBOT_BODY_DESTINATION_HEIGHT,
+        body.height,
+        CHARACTER_RENDER_SCALE,
+      );
+      assert.ok(Math.abs(
+        destination.body.height
+        - ROBOT_BODY_DESTINATION_HEIGHT * CHARACTER_RENDER_SCALE
+      ) < 1e-12);
+      assert.equal(destination.body.top + destination.body.height, 800);
+      assert.equal(destination.body.left + destination.body.width / 2, 700);
+      assert.ok(Math.abs(
+        destination.width / destination.height - body.width / body.height
+      ) < 1e-12);
+      renderedHeights.push(destination.body.height);
+      renderedWidths.push(destination.body.width);
+    }
+  }
+
+  assert.equal(new Set(renderedHeights.map((height) => height.toFixed(12))).size, 1);
+  assert.ok(new Set(renderedWidths.map((width) => width.toFixed(6))).size > 1);
+});
+
 test('materialization lifecycle uses the approved idle raster with reversible alpha', async () => {
   const materialize = manifest.outputs.find(({ asset }) => asset === 'robot-materialize-sprites.png');
   const dematerialize = manifest.outputs.find(({ asset }) => asset === 'robot-dematerialize-sprites.png');
@@ -198,6 +267,15 @@ test('logical descriptors and server allowlist expose only the 18 detailed raste
     assert.ok(monitor.includes(`['${asset}', '${asset}']`));
   }
   assert.doesNotMatch(monitor.toString(), /robot-(?:sprites|action-sprites|status-sprites|task-sprites|walking-sprites|lifecycle-sprites)\.png/);
+});
+
+test('canonical and mirror sprite rendering implementations stay synchronized', async () => {
+  const [canonical, mirror] = await Promise.all([
+    readFile(new URL('../com.github.copilot/extensions/aro-agent-monitor/assets/office.js', import.meta.url)),
+    readFile(new URL('../.github/extensions/aro-agent-monitor/assets/office.js', import.meta.url)),
+  ]);
+  assert.deepEqual(canonical, mirror);
+  assert.equal(CHARACTER_RENDER_SCALE, 1.18);
 });
 
 test('sprite synchronization remains raster-only and reproducible', async () => {
