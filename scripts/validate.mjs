@@ -9,6 +9,10 @@ const extensionRoot = "com.github.copilot/extensions";
 const canvasId = "aro-agent-monitor";
 const canvasIcon = "./icon.png";
 const pluginIcon = "./com.github.copilot/icon.png";
+const pluginSourcePath = "/";
+const pluginLogo = "assets/preview.png";
+const pluginLogoWidth = 1875;
+const pluginLogoHeight = 1500;
 const failures = [];
 
 function readJson(file) {
@@ -22,6 +26,87 @@ function readJson(file) {
 
 function requireFile(file) {
   if (!fs.existsSync(file) || !fs.statSync(file).isFile()) failures.push(`Missing required file: ${file}`);
+}
+
+function crc32(contents) {
+  let crc = 0xffffffff;
+  for (const byte of contents) {
+    crc ^= byte;
+    for (let bit = 0; bit < 8; bit += 1) {
+      crc = (crc >>> 1) ^ (0xedb88320 & -(crc & 1));
+    }
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+function validatePng(file, expectedWidth, expectedHeight) {
+  if (!fs.existsSync(file) || !fs.statSync(file).isFile()) return;
+
+  const contents = fs.readFileSync(file);
+  const pngSignature = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  if (contents.length < pngSignature.length || !contents.subarray(0, 8).equals(pngSignature)) {
+    failures.push(`${file} must have a valid PNG signature.`);
+    return;
+  }
+
+  let offset = pngSignature.length;
+  let chunkIndex = 0;
+  let sawIend = false;
+
+  while (offset < contents.length && !sawIend) {
+    if (contents.length - offset < 12) {
+      failures.push(`${file} has an incomplete PNG chunk at byte ${offset}.`);
+      return;
+    }
+
+    const length = contents.readUInt32BE(offset);
+    const typeOffset = offset + 4;
+    const dataOffset = typeOffset + 4;
+    const dataEnd = dataOffset + length;
+    const chunkEnd = dataEnd + 4;
+
+    if (dataEnd > contents.length - 4) {
+      failures.push(`${file} PNG chunk at byte ${offset} has an invalid length ${length}.`);
+      return;
+    }
+
+    const typeBytes = contents.subarray(typeOffset, dataOffset);
+    const type = typeBytes.toString("ascii");
+    if (!/^[A-Za-z]{4}$/.test(type)) {
+      failures.push(`${file} PNG chunk at byte ${offset} has an invalid type.`);
+    }
+
+    if (chunkIndex === 0 && (length !== 13 || type !== "IHDR")) {
+      failures.push(`${file} must begin with a valid PNG IHDR chunk.`);
+    } else if (type === "IHDR" && length === 13) {
+      const width = contents.readUInt32BE(dataOffset);
+      const height = contents.readUInt32BE(dataOffset + 4);
+      if (width !== expectedWidth || height !== expectedHeight) {
+        failures.push(
+          `${file} dimensions must be exactly ${expectedWidth}x${expectedHeight}, got ${width}x${height}.`,
+        );
+      }
+    }
+
+    const expectedCrc = contents.readUInt32BE(dataEnd);
+    const actualCrc = crc32(contents.subarray(typeOffset, dataEnd));
+    if (actualCrc !== expectedCrc) {
+      failures.push(`${file} PNG chunk ${type} at byte ${offset} has an invalid CRC.`);
+    }
+
+    if (type === "IEND") {
+      sawIend = true;
+      if (length !== 0) failures.push(`${file} IEND chunk must have zero length.`);
+      if (chunkEnd !== contents.length) failures.push(`${file} has trailing bytes after IEND.`);
+    }
+
+    offset = chunkEnd;
+    chunkIndex += 1;
+  }
+
+  if (!sawIend) {
+    failures.push(`${file} is missing an IEND chunk.`);
+  }
 }
 
 const manifest = readJson("plugin.json");
@@ -55,6 +140,7 @@ const allowedManifestKeys = new Set([
   "repository",
   "license",
   "keywords",
+  "source",
   "extensions",
 ]);
 
@@ -82,8 +168,19 @@ if (
 ) {
   failures.push("plugin.json must declare the com.github.copilot extension.");
 }
+if (
+  !manifest.source ||
+  typeof manifest.source !== "object" ||
+  Array.isArray(manifest.source) ||
+  manifest.source.path !== pluginSourcePath
+) {
+  failures.push(`plugin.json must set source.path to ${pluginSourcePath}.`);
+}
 if (manifest.extensions?.["com.github.copilot"]?.icon !== pluginIcon) {
   failures.push(`plugin.json must set the com.github.copilot icon to ${pluginIcon}.`);
+}
+if (manifest.extensions?.["com.github.copilot"]?.logo !== pluginLogo) {
+  failures.push(`plugin.json must set the com.github.copilot logo to ${pluginLogo}.`);
 }
 for (const key of Object.keys(manifest)) {
   if (!allowedManifestKeys.has(key)) failures.push(`Unsupported plugin.json field: ${key}`);
@@ -115,9 +212,11 @@ for (const file of [
   "scripts/validate.mjs",
   "scripts/sync-release-version.mjs",
   "com.github.copilot/icon.png",
+  pluginLogo,
 ]) {
   requireFile(file);
 }
+validatePng(pluginLogo, pluginLogoWidth, pluginLogoHeight);
 
 if (!fs.existsSync(extensionRoot) || !fs.statSync(extensionRoot).isDirectory()) {
   failures.push(`Missing extension directory: ${extensionRoot}`);
