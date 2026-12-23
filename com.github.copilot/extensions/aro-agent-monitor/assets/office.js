@@ -2435,19 +2435,10 @@ function compactCoordinatorCardEntries(entries) {
 }
 
 export function agentCardSummary(agent) {
-  if (!agent) return Object.freeze({ task: '', detail: '', entries: [] });
+  if (!agent) return Object.freeze({ task: '', entries: [] });
   const task = officeDisplayText(agent.task);
-  const detail = officeDisplayText(agent.detail);
   const history = agentActivityHistoryEntries(agent);
   const normalizedTask = normalizeActivityText(task);
-  const normalizedDetail = normalizeActivityText(detail);
-  const repeatsTaskOrActivity = !normalizedDetail
-    || isGenericActivityText(detail)
-    || (normalizedTask && (
-      normalizedDetail.includes(normalizedTask)
-      || normalizedTask.includes(normalizedDetail)
-    ))
-    || history.some((entry) => normalizeActivityText(entry.text).includes(normalizedDetail));
   // An unfinished row that only restates the task adds nothing to the card;
   // completed rows stay because their checkmark records progress.
   const detailedEntries = history.filter((entry) =>
@@ -2459,7 +2450,6 @@ export function agentCardSummary(agent) {
     : detailedEntries;
   return Object.freeze({
     task,
-    detail: repeatsTaskOrActivity ? '' : detail,
     entries,
   });
 }

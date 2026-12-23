@@ -3,6 +3,7 @@ import {
   advanceUpdateOrder,
   agentElapsed,
   agentHierarchy,
+  agentListViewportHeight,
   EMPTY_UPDATE_ORDER,
   explicitAgentModel,
   focusScrollBehavior,
@@ -17,11 +18,20 @@ const limitation = document.querySelector('#limitation');
 const updatedAt = document.querySelector('#updated-at');
 const officeSummary = document.querySelector('#office-summary');
 const canvas = document.querySelector('#office-canvas');
+const officePanel = document.querySelector('.office-panel');
 const openDetails = new Set();
-const safetyProjection = document.querySelector('#operational-safety');
 let selectedAgentId = '';
 let localUpdateSequence = 0;
 let appliedUpdateOrder = EMPTY_UPDATE_ORDER;
+
+function updateAgentListHeight() {
+  const viewportHeight = window.visualViewport?.height ?? window.innerHeight;
+  const listTop = list.getBoundingClientRect().top;
+  list.style.setProperty(
+    '--agent-list-max-height',
+    `${agentListViewportHeight(viewportHeight, listTop)}px`,
+  );
+}
 
 function timeLabel(value) {
   if (!value) return '';
@@ -47,17 +57,26 @@ function agentIdentityLabel(agent) {
   return normalizeOfficeAgentName(agent?.name);
 }
 
-function agentRelationLabel(node) {
-  const childCount = node.children.length;
-  const childLabel = `${childCount} ${childCount === 1 ? 'child' : 'children'}`;
-  if (node.parent) {
-    const relation = `Child of ${agentIdentityLabel(node.parent.agent)}`;
-    return childCount ? `${relation} · ${childLabel}` : relation;
+function appendRuntimeMetadata(parent, agent, renderedAt) {
+  const relation = document.createElement('span');
+  relation.className = 'agent-relation';
+
+  appendText(relation, 'span', `Model: ${explicitAgentModel(agent) || 'Unknown'}`);
+
+  const elapsed = agentElapsed(agent, renderedAt);
+  if (elapsed) {
+    const elapsedLabel = document.createElement('span');
+    elapsedLabel.className = 'agent-elapsed';
+    elapsedLabel.setAttribute('aria-live', 'off');
+    elapsedLabel.textContent = `Elapsed ${formatElapsed(elapsed.milliseconds)}`;
+    if (elapsed.live) elapsedLabel.dataset.elapsedSince = String(elapsed.since);
+    relation.append(elapsedLabel);
   }
-  if (node.orphan) {
-    return childCount ? `Unlinked child · ${childLabel}` : 'Unlinked child';
-  }
-  return childCount ? `Parent · ${childLabel}` : 'Root';
+
+  const lastUpdate = timeLabel(agent.updatedAt);
+  if (lastUpdate) appendText(relation, 'span', `Updated ${lastUpdate}`);
+
+  if (relation.childElementCount) parent.append(relation);
 }
 
 function appendText(parent, tag, text, className) {
@@ -87,44 +106,6 @@ function selectAgent(agentId, { focus = false } = {}) {
   }
 }
 
-function safetyDisplay(value) {
-  if (value === true) return 'Yes';
-  if (value === false) return 'No';
-  return typeof value === 'string' && value.trim() ? value : 'Not provided';
-}
-
-function renderOperationalSafety(projection) {
-  const value = projection && typeof projection === 'object' ? projection : {};
-  const items = [
-    ['Scope', value.scope],
-    ['Release', value.release],
-    ['Kill switch verified', value.killSwitch?.verified],
-    ['Kill switch active', value.killSwitch?.active],
-    ['Kill switch revision', value.killSwitch?.revision],
-    ['Kill switch fresh', value.killSwitch?.fresh],
-    ['Kill switch observed', value.killSwitch?.observed],
-    ['Telemetry assessment', value.telemetry?.assessment],
-    ['Drift state', value.drift?.state],
-    ['Revalidation state', value.revalidation?.state],
-    ['Canary state', value.canary?.state],
-    ['Canary reason', value.canary?.reason],
-    ['Baseline verified', value.baseline?.verified],
-    ['Baseline ref', value.baseline?.ref],
-  ];
-  safetyProjection.replaceChildren(
-    ...items.map(([label, content]) => {
-      const item = document.createElement('div');
-      item.className = 'safety-item';
-      const term = document.createElement('dt');
-      term.textContent = label;
-      const description = document.createElement('dd');
-      description.textContent = safetyDisplay(content);
-      if (description.textContent === 'Not provided') description.className = 'safety-missing';
-      item.append(term, description);
-      return item;
-    }),
-  );
-}
 function render(snapshot) {
   const allAgents = normalizeAgentHierarchy(snapshot.agents);
   const activeElement = document.activeElement;
@@ -141,7 +122,6 @@ function render(snapshot) {
 
   selectedAgentId = visibleSelection(selectedAgentId, allAgents);
   office.select(selectedAgentId);
-  renderOperationalSafety(snapshot.operationalSafety);
 
   limitation.textContent = snapshot.limitation || '';
   updatedAt.textContent = snapshot.updatedAt ? `Updated ${timeLabel(snapshot.updatedAt)}` : '';
@@ -188,21 +168,20 @@ function render(snapshot) {
       event.preventDefault();
       selectAgent(agent.agentId);
     });
-    const title = document.createElement('div');
-    title.className = 'agent-title';
+    const header = document.createElement('div');
+    header.className = 'agent-header';
     const heading = document.createElement('h3');
     heading.textContent = agentIdentityLabel(agent);
-    title.append(heading);
-    appendText(title, 'span', agent.status, 'status');
-    card.append(title);
-    appendText(card, 'p', agentRelationLabel(node), 'agent-relation');
+    header.append(heading);
+    appendRuntimeMetadata(header, agent, renderedAt);
+    appendText(header, 'span', agent.status, 'status');
+    card.append(header);
 
-    const { task, detail, entries } = agentCardSummary(agent);
+    const { task, entries } = agentCardSummary(agent);
     appendText(card, 'p', compactCardActivity(task, 100), 'agent-detail');
-    appendText(card, 'p', compactCardActivity(detail, 180), 'agent-detail');
     const activities = document.createElement('ol');
     activities.className = 'agent-activity-list';
-    for (const entry of entries) {
+    for (const entry of entries.slice(-3)) {
       const row = document.createElement('li');
       row.dataset.icon = entry.icon;
       if (entry.completed) row.dataset.completed = 'true';
@@ -221,22 +200,8 @@ function render(snapshot) {
     }
     if (activities.childElementCount) card.append(activities);
 
-    const meta = document.createElement('p');
-    meta.className = 'agent-meta';
-    const model = explicitAgentModel(agent);
-    if (model) appendText(meta, 'span', `Model: ${model}`);
-    const elapsed = agentElapsed(agent, renderedAt);
-    if (elapsed) {
-      const elapsedLabel = document.createElement('span');
-      elapsedLabel.className = 'agent-elapsed';
-      elapsedLabel.setAttribute('aria-live', 'off');
-      elapsedLabel.textContent = `Elapsed ${formatElapsed(elapsed.milliseconds)}`;
-      if (elapsed.live) elapsedLabel.dataset.elapsedSince = String(elapsed.since);
-      meta.append(elapsedLabel);
-    }
-    const lastUpdate = timeLabel(agent.updatedAt);
-    if (lastUpdate) appendText(meta, 'span', `Updated ${lastUpdate}`);
-    card.append(meta);
+    const footer = document.createElement('div');
+    footer.className = 'agent-footer';
 
     const details = document.createElement('details');
     details.className = 'agent-details';
@@ -260,7 +225,8 @@ function render(snapshot) {
       appendText(diagnostics, 'dd', value);
     }
     details.append(diagnostics);
-    card.append(details);
+    footer.append(details);
+    card.append(footer);
     item.append(card);
     if (node.children.length) {
       const children = document.createElement('ul');
@@ -330,6 +296,12 @@ const office = new WorkflowOffice(canvas, {
     selectAgent(agentId, { focus: true });
   },
 });
+
+const agentListResizeObserver = new ResizeObserver(updateAgentListHeight);
+agentListResizeObserver.observe(officePanel);
+window.addEventListener('resize', updateAgentListHeight);
+window.visualViewport?.addEventListener('resize', updateAgentListHeight);
+updateAgentListHeight();
 
 async function fetchState() {
   const response = await fetch('/api/state', { cache: 'no-store' });
