@@ -1,4 +1,10 @@
-const STATUSES = new Set(['running', 'idle', 'completed', 'failed', 'cancelled']);
+import {
+  AGENT_DOMAINS,
+  AGENT_STATUSES,
+  isTerminalAgentStatus,
+} from './contract.js';
+
+const STATUSES = new Set(AGENT_STATUSES);
 export const OFFICE_WIDTH = 1536;
 export const OFFICE_HEIGHT = 1024;
 export const OFFICE_WORKING_AREA_MIN_DISPLAY_WIDTH = 1024;
@@ -97,24 +103,12 @@ export const OFFICE_STATION_GEOMETRY = Object.freeze(
   DOMAIN_PAD_CENTERS.map(([x, y]) => Object.freeze([x, y])),
 );
 const STATIONS = OFFICE_STATION_GEOMETRY;
-export const DOMAIN_PAD_NAMES = Object.freeze([
-  'Code',
-  'Research',
-  'Architecture',
-  'Infrastructure',
-  'Security',
-  'Business',
-]);
-export const DOMAIN_OPEN_SPOT_NAMES = Object.freeze([
-  'General',
-  'Data',
-  'AI',
-  'Content',
-]);
-export const AGENT_DOMAINS = Object.freeze([
-  ...DOMAIN_PAD_NAMES,
-  ...DOMAIN_OPEN_SPOT_NAMES,
-]);
+export const DOMAIN_PAD_NAMES = Object.freeze(
+  AGENT_DOMAINS.slice(0, DOMAIN_PAD_CENTERS.length),
+);
+export const DOMAIN_OPEN_SPOT_NAMES = Object.freeze(
+  AGENT_DOMAINS.slice(DOMAIN_PAD_CENTERS.length),
+);
 export const DOMAIN_AREA_RADIUS = 75;
 
 export const DOMAIN_PAD_LAYOUTS = Object.freeze(
@@ -1366,7 +1360,7 @@ export function activityKindForAgent(agent) {
     return latestKind;
   }
   if (['idle', 'complete', 'completed', 'error', 'cancelled'].includes(latestKind)) return '';
-  if (['idle', 'completed', 'failed', 'cancelled'].includes(agent?.status)) return '';
+  if (agent?.status === 'idle' || isTerminalAgentStatus(agent?.status)) return '';
   const value = `${agent?.task || ''} ${agent?.detail || ''}`.toLowerCase();
   if (
     characterRoleForAgent(agent) === 'coordinator'
@@ -1573,7 +1567,7 @@ export function transitionAgentMovement(
     && nextStatus === 'running'
     && parent
     && parentPresent
-    && !['completed', 'failed', 'cancelled'].includes(parent.agent?.status),
+    && !isTerminalAgentStatus(parent.agent?.status),
   );
   const childReturning = Boolean(
     agent?.parentAgentId
@@ -1589,7 +1583,7 @@ export function transitionAgentMovement(
       )
       || (
         ['parent-follow', 'parent-return'].includes(state.phase)
-        && ['completed', 'failed', 'cancelled'].includes(nextStatus)
+        && isTerminalAgentStatus(nextStatus)
       )
     ),
   );

@@ -1,8 +1,20 @@
+import { logInternalError } from './monitor.js';
+
+// Non-enumerable, like a native cause, so serializing the error cannot expose it.
+function withCause(error, cause) {
+  return Object.defineProperty(error, 'cause', {
+    configurable: true,
+    writable: true,
+    value: cause,
+  });
+}
+
 export function createCanvasRuntime({
   AgentMonitor,
   MonitorServer,
   CanvasError,
   title = 'Aro Agent Monitor',
+  log = console.error,
 }) {
   const instances = new Map();
   const openings = new Map();
@@ -53,11 +65,12 @@ export function createCanvasRuntime({
       } catch (error) {
         await cleanup(opening);
         if (error instanceof CanvasError) throw error;
-        throw openingError(
+        if (!opening.cancelled) logInternalError('Monitor start failed', error, log);
+        throw withCause(openingError(
           'monitor_start_failed',
           'The local agent monitor could not start.',
           opening,
-        );
+        ), error);
       } finally {
         if (openings.get(instanceId) === opening) openings.delete(instanceId);
       }
@@ -80,7 +93,10 @@ export function createCanvasRuntime({
         return getMonitor(instanceId).report(input);
       } catch (error) {
         if (error instanceof CanvasError) throw error;
-        throw new CanvasError('invalid_status', error.message || 'Invalid agent status.');
+        throw withCause(
+          new CanvasError('invalid_status', error.message || 'Invalid agent status.'),
+          error,
+        );
       }
     },
     refresh_status: ({ instanceId }) => getMonitor(instanceId).snapshot(),

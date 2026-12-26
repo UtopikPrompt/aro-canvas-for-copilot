@@ -68,6 +68,20 @@ Role, stage, task, and domain values may use display inference from available
 event metadata. These inferred presentation values describe how the office
 renders activity; they do not establish agent, model, or custom-agent identity.
 
+## Connection state
+
+The canvas receives snapshots over a local event stream. When that stream fails,
+the last valid snapshot stays on screen and is marked as stale: the office is
+greyed out, agent cards get dashed borders, and elapsed times stop advancing.
+
+| Notice | Meaning |
+| --- | --- |
+| **Reconnecting…** | The stream failed and the browser is retrying |
+| **Disconnected.** | Three consecutive attempts failed, or the stream was closed |
+
+The notice adds **Showing last known state.** while old data is displayed. The
+stale marking clears when a snapshot arrives over a restored connection.
+
 ## Visibility and retention
 
 - The production monitor represents the current Copilot session and events

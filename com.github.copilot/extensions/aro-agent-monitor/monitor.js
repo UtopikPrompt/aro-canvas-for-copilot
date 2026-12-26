@@ -1,25 +1,15 @@
-import { createReadStream, watch } from 'node:fs';
-import { readFile, stat } from 'node:fs/promises';
-import { createServer } from 'node:http';
-import { fileURLToPath } from 'node:url';
-import path from 'node:path';
+import {
+  AGENT_DOMAINS,
+  AGENT_ROLES,
+  AGENT_STAGES,
+  AGENT_STATUSES,
+  isTerminalAgentStatus,
+  normalizeAgentHierarchy,
+} from './assets/contract.js';
 
-const assetRoot = path.join(path.dirname(fileURLToPath(import.meta.url)), 'assets');
-const allowedStatuses = new Set(['running', 'idle', 'completed', 'failed', 'cancelled']);
-const allowedRoles = new Set(['coordinator', 'judge', 'specialist']);
-const allowedStages = new Set(['route', 'dispatch', 'running', 'review', 'done']);
-export const AGENT_DOMAINS = Object.freeze([
-  'Code',
-  'Research',
-  'Architecture',
-  'Infrastructure',
-  'Security',
-  'Business',
-  'General',
-  'Data',
-  'AI',
-  'Content',
-]);
+const allowedStatuses = new Set(AGENT_STATUSES);
+const allowedRoles = new Set(AGENT_ROLES);
+const allowedStages = new Set(AGENT_STAGES);
 const allowedDomains = new Set(AGENT_DOMAINS);
 const stageRanks = new Map([...allowedStages].map((stage, index) => [stage, index]));
 const limitation =
@@ -53,10 +43,6 @@ export function normalizeSessionState(value) {
   if (['running', 'active', 'started', 'working'].includes(normalized)) return 'running';
   if (['idle', 'completed', 'cancelled'].includes(normalized)) return normalized;
   return '';
-}
-
-export function isTerminalAgentStatus(status) {
-  return status === 'completed' || status === 'failed' || status === 'cancelled';
 }
 
 export function terminalAgentExpired(agent, now = Date.now()) {
@@ -103,31 +89,6 @@ export function normalizeAgentName(value, fallback = 'Agent') {
     .replace(/\s+/g, ' ')
     .trim()
     .slice(0, 120) || fallback;
-}
-
-export function normalizeAgentHierarchy(agents, { subagentIds = new Set() } = {}) {
-  const records = Array.isArray(agents) ? agents : [];
-  const coordinator = records.find((agent) =>
-    typeof agent?.agentId === 'string'
-    && agent.agentId.trim().toLowerCase() === 'aro');
-  const coordinatorId = coordinator?.agentId;
-  if (!coordinatorId) return records;
-
-  return records.map((agent) => {
-    if (agent === coordinator || agent?.agentId === coordinatorId) {
-      const normalized = { ...agent, role: 'coordinator' };
-      delete normalized.parentAgentId;
-      return normalized;
-    }
-
-    const isSubagent =
-      subagentIds.has(agent?.agentId)
-      || agent?.role === 'specialist'
-      || agent?.role === 'judge';
-    return isSubagent
-      ? { ...agent, parentAgentId: coordinatorId }
-      : agent;
-  });
 }
 
 export function deriveAgentStage(status) {
@@ -180,20 +141,105 @@ export function activityTextFromEvent(event, fallback = 'Working') {
     event?.task,
   ];
   const text = candidates.find((value) => typeof value === 'string' && value.trim());
-  return redactSensitiveActivity(text ? text.trim().slice(0, 500) : fallback);
+  // Redact before truncating so the cut cannot strand part of a credential.
+  return redactSensitiveActivity(text ? text.trim().slice(0, 4096) : fallback)
+    .slice(0, 500)
+    .trimEnd();
 }
+
+// Matched as identifier suffixes when a value is assigned, so names such as
+// GITHUB_TOKEN, _authToken, PGPASSWORD, or client_secret also qualify.
+const assignedSecretKey = [
+  'api[_-]?key',
+  'access[_-]?key',
+  'account[_-]?key',
+  'private[_-]?key',
+  'secret[_-]?key',
+  'authorization',
+  'credentials?',
+  'passwd',
+  'password',
+  'secret',
+  'token',
+  '(?<=[_-])pwd',
+  '(?<![A-Za-z0-9])_auth',
+].join('|');
+const authScheme = '(?:bearer|basic|token|api-?key)';
+const notYetRedacted =
+  String.raw`(?![=>]?\s*\\*["']?(?:${authScheme}\s+){0,2}\[redacted\])`;
+// Backslash runs are consumed whole to keep matching linear.
+const escapedQuotedValue = String.raw`\\+["'](?:[^\\]|\\+(?![\\"']))*(?:\\+["'])?`;
+// A quote followed by a delimiter closes surrounding text; it does not open a value.
+const quotedValue = (quote, end) =>
+  String.raw`${quote}(?![\s,;)\]}]|$)[^${quote}\\]*(?:\\[\s\S][^${quote}\\]*)*${end}`;
+// A value may also start with delimiters, as in ")abc". It must then continue
+// unspaced and close before another delimiter, so that code such as ("password=")
+// stays intact. A truncated one must continue with a letter or digit.
+const delimiterLedValue = (quote) => {
+  const body = String.raw`[^${quote}\\]*(?:\\[\s\S][^${quote}\\]*)*`;
+  return [
+    String.raw`${quote}[,;)\]}]+(?![\s,;)\]}${quote}])${body}${quote}(?=[\s,;)\]}]|$)`,
+    String.raw`${quote}[)\]}]+(?=[A-Za-z0-9])${body}\\?$`,
+  ].join('|');
+};
+// "(?!\s)" stops whitespace backtracking before the longer sentinel lookahead runs.
+const assignmentPattern = new RegExp(
+  String.raw`((?:${assignedSecretKey})(?:\\*["'])?\s*(?:=>|:=|={1,3}|:)\s*(?:${authScheme}\s+){0,2})(?!\s)${notYetRedacted}(?:${[
+    escapedQuotedValue,
+    quotedValue('"', String.raw`(?:"|\\?$)`),
+    quotedValue("'", String.raw`(?:'|\\?$)`),
+    delimiterLedValue('"'),
+    delimiterLedValue("'"),
+    // A lone "{" or "[" opens a structure whose own keys are checked separately.
+    String.raw`(?![{\[](?=[\s"'\\}\]]|$))[^\s"',;]+`,
+  ].join('|')})`,
+  'gi',
+);
+// Whitespace-separated values keep a narrower key list to spare ordinary text.
+const spacedPattern = new RegExp(
+  String.raw`\b((?:access[_-]?token|api[_-]?key|authorization|client[_-]?secret|password|secret|token))\b(\s+)(?![\s:=])${notYetRedacted}(?:${[
+    escapedQuotedValue,
+    quotedValue('"', '"'),
+    quotedValue("'", "'"),
+    String.raw`["']?[^\s"',;]+["']?`,
+  ].join('|')})`,
+  'gi',
+);
 
 function redactSensitiveActivity(value) {
   if (typeof value !== 'string') return '';
   return value
+    .replace(/(:\/\/[^/\s:"]*:)[^/\s"]+@/g, '$1[redacted]@')
+    // A repeated prefix ("Bearer Bearer x") or a key such as "Bearer token":
+    // must not be mistaken for the value.
     .replace(
-      /\b((?:access[_-]?token|api[_-]?key|authorization|client[_-]?secret|password|secret|token))\b(\s*(?:=|:)\s*|\s+)(?!\[(?:redacted)\])["']?[^\s"',;]+["']?/gi,
-      '$1$2[redacted]',
+      /\b(bearer\s+(?:["']?bearer\s+){0,2})(?!["']?(?:\[redacted\]|bearer(?=\s)|token(?=\\*["']?(?:\s|[:=]|$))))[^\s,;]+/gi,
+      '$1[redacted]',
     )
-    .replace(/\b(bearer\s+)[^\s,;]+/gi, '$1[redacted]')
+    .replace(
+      /(authorization(?:\\*["'])?\s*[:=]\s*(?:\\*["'])?(?:basic|token|api-?key)\s+(?:\\*["'])?)(?!\[redacted\])[^\s"',;\\]+/gi,
+      '$1[redacted]',
+    )
+    .replace(assignmentPattern, '$1[redacted]')
+    .replace(spacedPattern, '$1$2[redacted]')
     .replace(/\b((?:--token|--password|--with-token)(?:=|\s+))\S+/gi, '$1[redacted]')
-    .replace(/(https?:\/\/[^/\s:@]+:)[^@\s/]+@/gi, '$1[redacted]@')
     .trim();
+}
+
+// Internal errors can carry request data or credentials, so only a redacted,
+// bounded, single-line description of the error and its causes is logged.
+export function logInternalError(context, error, log = console.error) {
+  const chain = [];
+  for (let current = error; current != null && chain.length < 4; current = current.cause) {
+    const message = String(current.message ?? current)
+      .slice(0, 4096)
+      .replace(/[\u0000-\u001f\u007f]+/g, ' ');
+    const code = typeof current.code === 'string' ? ` [${current.code}]` : '';
+    chain.push(
+      `${current.name || 'Error'}${code}: ${redactSensitiveActivity(message).slice(0, 300)}`,
+    );
+  }
+  log(`[aro-agent-monitor] ${context}: ${chain.join(' <- ') || 'unknown error'}`);
 }
 
 function cleanActivityString(value, field, maxLength) {
@@ -646,7 +692,7 @@ export function actionSummaryFromEvent(event, kind = 'tool-start') {
   } else {
     const title = data.title || data.label || data.summary || target;
     action = typeof title === 'string' && title.trim()
-      ? title.trim().slice(0, 80)
+      ? redactSensitiveActivity(title.trim().slice(0, 4096)).slice(0, 80)
       : toolName
         ? `Using ${toolName}`
         : 'Working';
@@ -1258,6 +1304,9 @@ export class AgentMonitor {
     const record = {
       ...existing,
       ...Object.fromEntries(Object.entries(value).filter(([, item]) => item !== undefined)),
+      // Inferred role and domain must not replace what the agent already has.
+      ...(input.role === undefined && existing?.role ? { role: existing.role } : {}),
+      ...(input.domain === undefined && existing?.domain ? { domain: existing.domain } : {}),
       source: 'reported',
       updatedAt: now,
     };
@@ -1660,409 +1709,5 @@ export class AgentMonitor {
   #notify() {
     const value = this.snapshot();
     for (const listener of this.listeners) listener(value);
-  }
-}
-
-function sendJson(response, status, value) {
-  response.writeHead(status, {
-    'Content-Type': 'application/json; charset=utf-8',
-    'Cache-Control': 'no-store',
-    'X-Content-Type-Options': 'nosniff',
-  });
-  response.end(JSON.stringify(value));
-}
-
-async function readJson(request) {
-  let size = 0;
-  const chunks = [];
-  for await (const chunk of request) {
-    size += chunk.length;
-    if (size > 8192) throw new ValidationError('Request body is too large.');
-    chunks.push(chunk);
-  }
-  try {
-    return JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
-  } catch {
-    throw new ValidationError('Request body must be valid JSON.');
-  }
-}
-
-export class MonitorServer {
-  constructor(monitor, port = 0, options = {}) {
-    if (port && typeof port === 'object') {
-      options = port;
-      port = 0;
-    }
-    this.monitor = monitor;
-    this.port = port;
-    this.liveReload = options.liveReload === true || options.hotReload === true;
-    this.assetRoot = options.assetRoot || assetRoot;
-    this.server = undefined;
-    this.url = undefined;
-    this.clients = new Set();
-    this.previewClients = new Set();
-    this.assetWatcher = undefined;
-    this.reloadTimer = undefined;
-    this.previewController = options.previewController;
-  }
-
-  async start() {
-    if (this.server) return this.url;
-    const server = createServer((request, response) => this.#handle(request, response));
-    await new Promise((resolve, reject) => {
-      server.once('error', reject);
-      server.listen(this.port, '127.0.0.1', resolve);
-    });
-    const address = server.address();
-    if (!address || typeof address === 'string') throw new Error('Failed to bind monitor server.');
-    this.server = server;
-    this.url = `http://127.0.0.1:${address.port}/`;
-    if (this.liveReload) {
-      this.assetWatcher = watch(this.assetRoot, { persistent: false }, (_eventType, fileName) => {
-        if (!fileName || !/\.(?:html|css|js|png)$/i.test(String(fileName))) return;
-        clearTimeout(this.reloadTimer);
-        this.reloadTimer = setTimeout(() => this.#notifyPreviewReload(String(fileName)), 30);
-      });
-    }
-    return this.url;
-  }
-
-  async close() {
-    clearTimeout(this.reloadTimer);
-    this.assetWatcher?.close();
-    this.assetWatcher = undefined;
-    for (const client of this.clients) client.end();
-    for (const client of this.previewClients) client.end();
-    this.clients.clear();
-    this.previewClients.clear();
-    if (!this.server) return;
-    const server = this.server;
-    this.server = undefined;
-    this.url = undefined;
-    await new Promise((resolve) => server.close(resolve));
-  }
-
-  async #handle(request, response) {
-    try {
-      const url = new URL(request.url || '/', 'http://127.0.0.1');
-      if (request.method === 'GET' && url.pathname === '/api/state') {
-        sendJson(response, 200, this.monitor.snapshot());
-        return;
-      }
-      if (request.method === 'GET' && url.pathname === '/api/events') {
-        this.#openEvents(response);
-        return;
-      }
-      if (request.method === 'GET' && url.pathname === '/api/preview-events') {
-        if (!this.liveReload) {
-          sendJson(response, 404, { error: 'Preview reload is not enabled.' });
-          return;
-        }
-        this.#openPreviewEvents(response);
-        return;
-      }
-      if (request.method === 'GET' && url.pathname === '/__preview/events') {
-        if (!this.liveReload) {
-          sendJson(response, 404, { error: 'Preview reload is not enabled.' });
-          return;
-        }
-        this.#openPreviewEvents(response, true);
-        return;
-      }
-      if (url.pathname === '/__preview/api/state') {
-        if (!this.liveReload || !this.previewController) {
-          sendJson(response, 404, { error: 'Not found.' });
-          return;
-        }
-        if (request.method !== 'GET') {
-          sendJson(response, 405, { error: 'Method not allowed.' });
-          return;
-        }
-        if (!this.#isSameOrigin(request)) {
-          sendJson(response, 403, { error: 'Preview control request must be same-origin.' });
-          return;
-        }
-        sendJson(response, 200, this.previewController.state());
-        return;
-      }
-      if (url.pathname === '/__preview/api/control') {
-        if (!this.liveReload || !this.previewController) {
-          sendJson(response, 404, { error: 'Not found.' });
-          return;
-        }
-        if (request.method !== 'POST') {
-          sendJson(response, 405, { error: 'Method not allowed.' });
-          return;
-        }
-        await this.#controlPreview(request, response);
-        return;
-      }
-      if (request.method === 'POST' && url.pathname === '/api/status') {
-        const contentType = request.headers['content-type'] || '';
-        if (!String(contentType).toLowerCase().startsWith('application/json')) {
-          sendJson(response, 415, { error: 'Content-Type must be application/json.' });
-          return;
-        }
-        try {
-          sendJson(response, 200, this.monitor.report(await readJson(request)));
-        } catch (error) {
-          if (error instanceof ValidationError) {
-            sendJson(response, 400, { error: error.message });
-            return;
-          }
-          throw error;
-        }
-        return;
-      }
-      if (request.method !== 'GET' && request.method !== 'HEAD') {
-        sendJson(response, 405, { error: 'Method not allowed.' });
-        return;
-      }
-      await this.#serveAsset(url.pathname, request.method, response);
-    } catch (error) {
-      if (!response.headersSent) sendJson(response, 500, { error: 'Monitor request failed.' });
-      else response.end();
-    }
-  }
-
-  #openEvents(response) {
-    response.writeHead(200, {
-      'Content-Type': 'text/event-stream',
-      'Cache-Control': 'no-cache, no-transform',
-      Connection: 'keep-alive',
-      'X-Content-Type-Options': 'nosniff',
-    });
-    this.clients.add(response);
-    const unsubscribe = this.monitor.subscribe((value) => {
-      if (!response.destroyed) response.write(`data: ${JSON.stringify(value)}\n\n`);
-    });
-    const heartbeat = setInterval(() => {
-      if (!response.destroyed) response.write(': keep-alive\n\n');
-    }, 15000);
-    response.on('close', () => {
-      clearInterval(heartbeat);
-      unsubscribe();
-      this.clients.delete(response);
-    });
-  }
-
-  #openPreviewEvents(response, includePreviewReady = false) {
-    response.writeHead(200, {
-      'Content-Type': 'text/event-stream',
-      'Cache-Control': 'no-cache, no-transform',
-      Connection: 'keep-alive',
-      'X-Content-Type-Options': 'nosniff',
-    });
-    this.previewClients.add(response);
-    response.write(
-      includePreviewReady
-        ? ': preview reload ready\n\n'
-        : 'event: connected\ndata: {}\n\n',
-    );
-    const heartbeat = setInterval(() => {
-      if (!response.destroyed) response.write(': keep-alive\n\n');
-    }, 15000);
-    response.on('close', () => {
-      clearInterval(heartbeat);
-      this.previewClients.delete(response);
-    });
-  }
-
-  #notifyPreviewReload(fileName) {
-    for (const response of this.previewClients) {
-      if (!response.destroyed) {
-        response.write(`event: reload\ndata: ${JSON.stringify({ fileName })}\n\n`);
-      }
-    }
-  }
-
-  #isSameOrigin(request) {
-    const expectedOrigin = new URL(this.url).origin;
-    const fetchSite = request.headers['sec-fetch-site'];
-    if (fetchSite && fetchSite !== 'same-origin') return false;
-    const origin = request.headers.origin;
-    const referer = request.headers.referer;
-    let refererOrigin;
-    if (typeof referer === 'string') {
-      try {
-        refererOrigin = new URL(referer, expectedOrigin).origin;
-      } catch {
-        return false;
-      }
-    }
-    const hasSameOriginMetadata =
-      origin === expectedOrigin
-      || fetchSite === 'same-origin'
-      || refererOrigin === expectedOrigin;
-    if (!hasSameOriginMetadata) return false;
-    return request.headers.host === new URL(this.url).host;
-  }
-
-  async #controlPreview(request, response) {
-    if (!this.#isSameOrigin(request)) {
-      sendJson(response, 403, { error: 'Preview control request must be same-origin.' });
-      return;
-    }
-    const contentType = String(request.headers['content-type'] || '').toLowerCase();
-    if (!contentType.startsWith('application/json')) {
-      sendJson(response, 415, { error: 'Content-Type must be application/json.' });
-      return;
-    }
-    try {
-      const input = await readJson(request);
-      if (!input || typeof input !== 'object' || Array.isArray(input)) {
-        throw new ValidationError('Input must be an object.');
-      }
-      const knownKeys = new Set(['action', 'value']);
-      for (const key of Object.keys(input)) {
-        if (!knownKeys.has(key)) throw new ValidationError(`Unknown field: ${key}.`);
-      }
-      const operations = {
-        play: () => this.previewController.play(),
-        pause: () => this.previewController.pause(),
-        step: () => this.previewController.step(),
-        restart: () => this.previewController.restart(),
-        reset: () => this.previewController.reset(),
-        speed: () => this.#previewValue(input, 'number', 'value')
-          && this.previewController.setSpeed(input.value),
-        loop: () => this.#previewValue(input, 'boolean', 'value')
-          && this.previewController.setLoop(input.value),
-        scenario: () => this.#previewValue(input, 'string', 'value')
-          && this.previewController.setScenario(input.value),
-      };
-      if (typeof input.action !== 'string' || !Object.hasOwn(operations, input.action)) {
-        throw new ValidationError('action is not supported.');
-      }
-      if (!['speed', 'loop', 'scenario'].includes(input.action) && 'value' in input) {
-        throw new ValidationError(`value is not valid for ${input.action}.`);
-      }
-      const state = operations[input.action]();
-      sendJson(response, 200, state);
-    } catch (error) {
-      if (error instanceof ValidationError || /^(?:speed|scenario|loop) /.test(error.message)) {
-        sendJson(response, 400, { error: error.message });
-        return;
-      }
-      throw error;
-    }
-  }
-
-  #previewValue(input, type, key) {
-    if (typeof input[key] !== type) {
-      throw new ValidationError(`${key} must be a ${type}.`);
-    }
-    return true;
-  }
-
-  async #serveAsset(pathname, method, response) {
-    const relative = pathname === '/' ? 'index.html' : pathname.replace(/^\/+/, '');
-    const files = new Map([
-      ['index.html', 'index.html'],
-      ['styles.css', 'styles.css'],
-      ['app.js', 'app.js'],
-      ['office.js', 'office.js'],
-      ['ui-state.js', 'ui-state.js'],
-      ['robot-idle-sprites.png', 'robot-idle-sprites.png'],
-      ['robot-task-executing-sprites.png', 'robot-task-executing-sprites.png'],
-      ['robot-walking-north-sprites.png', 'robot-walking-north-sprites.png'],
-      ['robot-walking-south-sprites.png', 'robot-walking-south-sprites.png'],
-      ['robot-walking-east-sprites.png', 'robot-walking-east-sprites.png'],
-      ['robot-walking-west-sprites.png', 'robot-walking-west-sprites.png'],
-      ['robot-search-sprites.png', 'robot-search-sprites.png'],
-      ['robot-read-inspect-sprites.png', 'robot-read-inspect-sprites.png'],
-      ['robot-edit-implement-sprites.png', 'robot-edit-implement-sprites.png'],
-      ['robot-terminal-command-sprites.png', 'robot-terminal-command-sprites.png'],
-      ['robot-review-assess-sprites.png', 'robot-review-assess-sprites.png'],
-      ['robot-attention-sprites.png', 'robot-attention-sprites.png'],
-      ['robot-completed-sprites.png', 'robot-completed-sprites.png'],
-      ['robot-failed-sprites.png', 'robot-failed-sprites.png'],
-      ['robot-cancelled-sprites.png', 'robot-cancelled-sprites.png'],
-      ['robot-materialize-sprites.png', 'robot-materialize-sprites.png'],
-      ['robot-dematerialize-sprites.png', 'robot-dematerialize-sprites.png'],
-      ['robot-recover-sprites.png', 'robot-recover-sprites.png'],
-      ['office-background.png', 'office-background.png'],
-      ['live-reload.js', 'live-reload.js'],
-    ]);
-    const fileName =
-      relative === '__preview/reload.js'
-        ? 'live-reload.js'
-        : relative === '__preview/controls.js' && this.liveReload
-          ? 'preview-controls.js'
-          : relative === '__preview/controls.css' && this.liveReload
-            ? 'preview-controls.css'
-          : files.get(relative);
-    if (!fileName) {
-      if (this.liveReload && this.assetRoot !== assetRoot) {
-        const customPath = path.resolve(this.assetRoot, relative);
-        const rootPrefix = `${path.resolve(this.assetRoot)}${path.sep}`;
-        if (customPath.startsWith(rootPrefix)) {
-          try {
-            const info = await stat(customPath);
-            if (info.isFile()) {
-              const contentType = path.extname(customPath) === '.png'
-                ? 'image/png'
-                : 'application/octet-stream';
-              const body = createReadStream(customPath);
-              response.writeHead(200, {
-                'Content-Type': contentType,
-                'Content-Length': info.size,
-                'Cache-Control': 'no-store',
-                'X-Content-Type-Options': 'nosniff',
-              });
-              if (method === 'HEAD') response.end();
-              else body.pipe(response);
-              return;
-            }
-          } catch {
-            // Fall through to the normal not-found response.
-          }
-        }
-      }
-      sendJson(response, 404, { error: 'Not found.' });
-      return;
-    }
-    const filePath = path.join(
-      fileName === 'live-reload.js' || fileName === 'preview-controls.js'
-        || fileName === 'preview-controls.css'
-        ? assetRoot
-        : this.assetRoot,
-      fileName,
-    );
-    const info = await stat(filePath);
-    const contentTypes = {
-      '.html': 'text/html; charset=utf-8',
-      '.css': 'text/css; charset=utf-8',
-      '.js': 'text/javascript; charset=utf-8',
-      '.png': 'image/png',
-    };
-    let body;
-    if (this.liveReload && fileName === 'index.html' && method === 'GET') {
-      body = (await readFile(filePath, 'utf8')).replace(
-        '</head>',
-        '    <link rel="stylesheet" href="/__preview/controls.css" />\n  </head>',
-      ).replace(
-        '</body>',
-        '    <script src="/__preview/reload.js" type="module"></script>\n'
-        + '    <script src="/__preview/controls.js" type="module"></script>\n  </body>',
-      );
-    }
-    response.writeHead(200, {
-      'Content-Type': contentTypes[path.extname(fileName)] || 'application/octet-stream',
-      'Content-Length': body === undefined ? info.size : Buffer.byteLength(body),
-      'Cache-Control': 'no-store',
-      'Content-Security-Policy':
-        "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
-      'X-Content-Type-Options': 'nosniff',
-      'Referrer-Policy': 'no-referrer',
-    });
-    if (method === 'HEAD') {
-      response.end();
-      return;
-    }
-    if (body !== undefined) {
-      response.end(body);
-      return;
-    }
-    createReadStream(filePath).pipe(response);
   }
 }

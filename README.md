@@ -23,6 +23,9 @@ idle, completed, failed, and cancelled states, and agent-card navigation.
 - **Running count** and clear completed, failed, and cancelled states.
 - **Focused view**: idle agents can be hidden, and finished agents stay visible
   briefly before they fade.
+- **Honest when offline**: if the live connection drops, the last known state
+  stays on screen, greyed out and labelled **Reconnecting…** or
+  **Disconnected.** until fresh data arrives.
 
 `/api/status` is a local, display-only agent-status report API. The
 `refresh_status` action returns the current in-memory display snapshot.
@@ -71,8 +74,9 @@ Marketplace installation is the recommended way to get the canvas.
 
 - [Agent workflow](docs/agent-workflow.md): how the monitor observes sessions
   and what the workflow office displays.
-- [Development](docs/development.md): workspace installation, npm scripts, the
-  UI simulator, launch configurations, and developer setup.
+- [Development](docs/development.md): workspace installation, npm scripts, tests
+  (`npm test`, `npm run lint`, and `npm run validate`), the UI simulator, launch
+  configurations, and developer setup.
 - [Asset provenance](docs/asset-provenance.md): verified origin evidence and
   license status for repository artwork and captures.
 - [License](LICENSE): MIT license terms.

@@ -112,6 +112,39 @@ const manifest = readJson("plugin.json");
 const packageManifest = readJson("package.json");
 const packageLock = readJson("package-lock.json");
 
+// Declared action enums must match the contract the monitor enforces.
+async function validateContractEnums(contractPath, declarationPath, canvases) {
+  let contract;
+  try {
+    contract = await import(pathToFileURL(path.resolve(contractPath)).href);
+  } catch (error) {
+    failures.push(`Unable to load ${contractPath}: ${error.message}`);
+    return;
+  }
+  const expected = {
+    status: contract.AGENT_STATUSES,
+    role: contract.AGENT_ROLES,
+    stage: contract.AGENT_STAGES,
+    domain: contract.AGENT_DOMAINS,
+  };
+  const declared = new Set();
+  for (const action of canvases.flatMap((canvas) => canvas.actions ?? [])) {
+    for (const [field, values] of Object.entries(expected)) {
+      const property = action.inputSchema?.properties?.[field];
+      if (!property?.enum) continue;
+      declared.add(field);
+      if (JSON.stringify(property.enum) !== JSON.stringify(values)) {
+        failures.push(
+          `${declarationPath} action ${action.name} ${field} enum must match ${contractPath}.`,
+        );
+      }
+    }
+  }
+  for (const field of Object.keys(expected)) {
+    if (!declared.has(field)) failures.push(`${declarationPath} must declare the ${field} enum.`);
+  }
+}
+
 for (const [label, version] of [
   ["plugin.json", manifest.version],
   ["package.json", packageManifest.version],
@@ -223,10 +256,13 @@ if (!fs.existsSync(extensionRoot) || !fs.statSync(extensionRoot).isDirectory()) 
     const declarationPath = path.join(directory, "extension.json");
     const modulePath = path.join(directory, "extension.mjs");
     const runtimePath = path.join(directory, "runtime.js");
+    const contractPath = path.join(directory, "assets", "contract.js");
     const declaration = readJson(declarationPath);
 
     requireFile(modulePath);
     requireFile(runtimePath);
+    requireFile(contractPath);
+    requireFile(path.join(directory, "server.js"));
     requireFile(path.join(directory, "icon.png"));
     requireFile(path.join(directory, "assets", "index.html"));
     requireFile(path.join(directory, "assets", "styles.css"));
@@ -239,6 +275,9 @@ if (!fs.existsSync(extensionRoot) || !fs.statSync(extensionRoot).isDirectory()) 
     if (!Array.isArray(declaration.canvases) || declaration.canvases.length === 0) {
       failures.push(`${declarationPath} must declare at least one canvas.`);
       continue;
+    }
+    if (fs.existsSync(contractPath)) {
+      await validateContractEnums(contractPath, declarationPath, declaration.canvases);
     }
 
     for (const canvas of declaration.canvases) {

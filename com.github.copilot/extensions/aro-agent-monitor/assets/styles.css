@@ -235,6 +235,21 @@ h2 {
   font-size: 0.82rem;
 }
 
+.connection-status {
+  margin-left: auto;
+  font-size: 0.82rem;
+  font-weight: 700;
+}
+
+/* Stale data is marked without animation or reduced text contrast. */
+body[data-stale="true"] .canvas-wrap {
+  filter: grayscale(1);
+}
+
+body[data-stale="true"] .agent-card {
+  border-style: dashed;
+}
+
 .agent-list {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(16rem, 100%), 1fr));
@@ -311,15 +326,35 @@ h2 {
   background: color-mix(in srgb, Canvas 94%, Highlight 6%);
 }
 
-.agent-card[aria-pressed="true"] {
+.agent-card[data-selected="true"] {
   border-color: Highlight;
   background: color-mix(in srgb, Canvas 90%, Highlight 10%);
   box-shadow: 0 0 0 2px color-mix(in srgb, Highlight 35%, transparent);
 }
 
-.agent-card:focus-visible {
+/* The name button holds focus; the card draws the ring so it is not clipped. */
+.agent-card:has(.agent-select:focus-visible) {
   outline: 3px solid Highlight;
   outline-offset: 3px;
+}
+
+.agent-select {
+  display: block;
+  width: 100%;
+  min-height: 0;
+  padding: 0;
+  overflow: hidden;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  color: inherit;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-select:focus-visible {
+  outline: none;
 }
 
 .agent-card[data-status="running"] {

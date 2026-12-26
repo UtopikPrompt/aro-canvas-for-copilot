@@ -31,6 +31,21 @@ To update the workspace copy without using the debugger, run:
 npm run install-workspace
 ```
 
+The installer does nothing when the workspace copy is already current.
+Otherwise it holds the lock directory
+`.task-temp/workspace-canvas-install.lock` while copying, so two installations
+cannot overlap. An interrupted run can leave that lock behind. The next run
+recovers it only when it is safe to:
+
+- the lock was created on this host and its owner process has exited; or
+- the owner cannot be checked (no readable owner record, or another host) and
+  the lock is at least 10 minutes old.
+
+A lock owned by a running process is never taken. If a reused process ID keeps a
+leftover lock looking active, or a `.lock.recovery` directory was left behind,
+confirm that no installer is running and delete the directory named in the error
+message.
+
 ## Run the UI simulator
 
 Run the **Aro: UI simulator** launch configuration or the **Aro: Preview** task,
@@ -73,9 +88,35 @@ workspace canvas to observe a real Copilot session.
 | --- | --- | --- |
 | `install-workspace` | `node scripts/install-workspace.mjs` | Installs the canvas into `.github/extensions` |
 | `preview` | `node scripts/preview.mjs --port 4173 --fallback-port 4174` | Runs the UI simulator |
+| `test` | `node --test` | Runs the test suite |
 | `lint` | `node scripts/validate.mjs` | Runs repository validation |
 | `validate` | `node scripts/validate.mjs` | Runs repository validation |
 | `sync-release` | `node scripts/sync-release-version.mjs` | Synchronizes the release version across manifests |
+| `sync:robot-sprites` | `node scripts/sync-robot-sprites.mjs` | Regenerates the robot sprite sheets |
+| `sync:robot-sprites:check` | `node scripts/sync-robot-sprites.mjs --check` | Checks that the sprite sheets are up to date |
+
+## Tests
+
+Run the test suite with:
+
+```shell
+npm test
+```
+
+The suite runs on the Node.js test runner and covers the monitor, its local
+HTTP, event-stream, and asset server, the extension's canvas bindings, the
+browser UI-state helpers, the shared agent contract, and the workspace
+installer. The Copilot SDK is supplied by the host, so the binding tests replace
+only that module.
+
+Statuses, roles, stages, domains, and hierarchy rules live in
+`assets/contract.js`, which the monitor and the browser canvas both import.
+`npm run validate` fails when the action enums in `extension.json` differ from
+it.
+
+There is no browser test. Nothing loads the canvas page in a browser, so
+rendering, animation, DOM updates, preview controls, and Content Security Policy
+enforcement still need a manual check with the UI simulator.
 
 ## Developer setup
 

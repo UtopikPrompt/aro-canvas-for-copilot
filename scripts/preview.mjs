@@ -2,9 +2,9 @@ import { pathToFileURL } from 'node:url';
 import path from 'node:path';
 import {
   AgentMonitor,
-  MonitorServer,
   TERMINAL_RETENTION_MS,
 } from '../com.github.copilot/extensions/aro-agent-monitor/monitor.js';
+import { MonitorServer } from '../com.github.copilot/extensions/aro-agent-monitor/server.js';
 
 export const DEFAULT_PREVIEW_PORT = 4173;
 export const DEFAULT_PREVIEW_FALLBACK_PORT = 4174;

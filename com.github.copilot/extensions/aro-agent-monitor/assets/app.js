@@ -1,14 +1,20 @@
+import { normalizeAgentHierarchy } from './contract.js';
 import { agentCardSummary, normalizeOfficeAgentName, WorkflowOffice } from './office.js';
 import {
+  advanceConnection,
   advanceUpdateOrder,
   agentElapsed,
   agentHierarchy,
   agentListViewportHeight,
+  connectionNotice,
   EMPTY_UPDATE_ORDER,
   explicitAgentModel,
   focusScrollBehavior,
+  focusTargetAgentId,
   formatElapsed,
-  normalizeAgentHierarchy,
+  INITIAL_CONNECTION,
+  isMonitorSnapshot,
+  truncateCardText,
   visibleSelection,
 } from './ui-state.js';
 
@@ -19,10 +25,12 @@ const updatedAt = document.querySelector('#updated-at');
 const officeSummary = document.querySelector('#office-summary');
 const canvas = document.querySelector('#office-canvas');
 const officePanel = document.querySelector('.office-panel');
+const connectionStatus = document.querySelector('#connection-status');
 const openDetails = new Set();
 let selectedAgentId = '';
 let localUpdateSequence = 0;
 let appliedUpdateOrder = EMPTY_UPDATE_ORDER;
+let connection = INITIAL_CONNECTION;
 
 function updateAgentListHeight() {
   const viewportHeight = window.visualViewport?.height ?? window.innerHeight;
@@ -40,19 +48,6 @@ function timeLabel(value) {
   return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
 }
 
-function compactCardActivity(value, maxLength = 180) {
-  if (typeof value !== 'string') return '';
-  const text = value
-    .replace(/```[\s\S]*?```/g, ' ')
-    .replace(/[*_`[\]#>-]/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-  if (!text) return '';
-  return text.length > maxLength
-    ? `${text.slice(0, maxLength - 1).trim()}…`
-    : text;
-}
-
 function agentIdentityLabel(agent) {
   return normalizeOfficeAgentName(agent?.name);
 }
@@ -67,7 +62,6 @@ function appendRuntimeMetadata(parent, agent, renderedAt) {
   if (elapsed) {
     const elapsedLabel = document.createElement('span');
     elapsedLabel.className = 'agent-elapsed';
-    elapsedLabel.setAttribute('aria-live', 'off');
     elapsedLabel.textContent = `Elapsed ${formatElapsed(elapsed.milliseconds)}`;
     if (elapsed.live) elapsedLabel.dataset.elapsedSince = String(elapsed.since);
     relation.append(elapsedLabel);
@@ -87,12 +81,16 @@ function appendText(parent, tag, text, className) {
   parent.append(element);
 }
 
+function markSelected(card, selected) {
+  card.dataset.selected = String(selected);
+  card.querySelector('.agent-select').setAttribute('aria-pressed', String(selected));
+}
+
 function selectAgent(agentId, { focus = false } = {}) {
   selectedAgentId = agentId;
   office.select(agentId);
   for (const card of list.querySelectorAll('.agent-card')) {
-    const selected = card.dataset.agentId === agentId;
-    card.setAttribute('aria-pressed', String(selected));
+    markSelected(card, card.dataset.agentId === agentId);
   }
   const card = [...list.querySelectorAll('.agent-card')].find(
     (item) => item.dataset.agentId === agentId,
@@ -109,9 +107,12 @@ function selectAgent(agentId, { focus = false } = {}) {
 function render(snapshot) {
   const allAgents = normalizeAgentHierarchy(snapshot.agents);
   const activeElement = document.activeElement;
-  const focusWasInAgentList = list.contains(activeElement);
-  const focusedAgentId =
-    activeElement?.closest?.('[data-agent-id]')?.dataset.agentId || selectedAgentId;
+  const focusedAgentId = list.contains(activeElement)
+    ? activeElement.closest('[data-agent-id]')?.dataset.agentId
+    : undefined;
+  const previousAgentIds = [...list.querySelectorAll('.agent-card')].map(
+    (card) => card.dataset.agentId,
+  );
   const focusWasOnDetailsToggle = Boolean(
     activeElement?.matches?.('.agent-details > summary'),
   );
@@ -133,9 +134,11 @@ function render(snapshot) {
     .map(([status, count]) => `${count} ${status}`)
     .join(' · ');
   const totalLabel = `${allAgents.length} agent${allAgents.length === 1 ? '' : 's'}`;
-  officeSummary.textContent = allAgents.length
+  const summary = allAgents.length
     ? `${totalLabel} · ${countLabel}`
     : '0 agents · office ready';
+  // Rewriting an unchanged live region can announce it again.
+  if (officeSummary.textContent !== summary) officeSummary.textContent = summary;
   list.replaceChildren();
   emptyState.hidden = allAgents.length > 0;
   emptyState.textContent = allAgents.length
@@ -155,30 +158,27 @@ function render(snapshot) {
     if (node.children.length) item.classList.add('agent-tree-parent');
     const card = document.createElement('div');
     card.className = 'agent-card';
-    card.tabIndex = 0;
-    card.role = 'button';
     card.dataset.status = agent.status;
     card.dataset.role = agent.role || 'specialist';
     card.dataset.agentId = agent.agentId;
-    card.setAttribute('aria-pressed', String(agent.agentId === selectedAgentId));
+    // The whole card stays clickable, but keyboard and assistive technology use
+    // the name button so the Details toggle is not nested inside a control.
     card.addEventListener('click', () => selectAgent(agent.agentId));
-    card.addEventListener('keydown', (event) => {
-      if (event.target !== card) return;
-      if (event.key !== 'Enter' && event.key !== ' ') return;
-      event.preventDefault();
-      selectAgent(agent.agentId);
-    });
     const header = document.createElement('div');
     header.className = 'agent-header';
     const heading = document.createElement('h3');
-    heading.textContent = agentIdentityLabel(agent);
+    const select = document.createElement('button');
+    select.type = 'button';
+    select.className = 'agent-select';
+    select.textContent = agentIdentityLabel(agent);
+    heading.append(select);
     header.append(heading);
     appendRuntimeMetadata(header, agent, renderedAt);
     appendText(header, 'span', agent.status, 'status');
     card.append(header);
 
     const { task, entries } = agentCardSummary(agent);
-    appendText(card, 'p', compactCardActivity(task, 100), 'agent-detail');
+    appendText(card, 'p', truncateCardText(task), 'agent-detail');
     const activities = document.createElement('ol');
     activities.className = 'agent-activity-list';
     for (const entry of entries.slice(-3)) {
@@ -227,6 +227,7 @@ function render(snapshot) {
     details.append(diagnostics);
     footer.append(details);
     card.append(footer);
+    markSelected(card, agent.agentId === selectedAgentId);
     item.append(card);
     if (node.children.length) {
       const children = document.createElement('ul');
@@ -262,21 +263,28 @@ function render(snapshot) {
   );
   office.update(allAgents, snapshot.flow, snapshot.sessionState);
 
-  if (focusWasInAgentList) {
-    const candidates = list.querySelectorAll('.agent-card');
-    const matching = [...candidates].find(
-      (button) => button.closest('[data-agent-id]')?.dataset.agentId === focusedAgentId,
+  if (focusedAgentId) {
+    const cards = [...list.querySelectorAll('.agent-card')];
+    const targetId = focusTargetAgentId(
+      previousAgentIds,
+      focusedAgentId,
+      cards.map((card) => card.dataset.agentId),
     );
+    const matching = cards.find((card) => card.dataset.agentId === targetId);
     if (matching) {
-      const toggle = focusWasOnDetailsToggle
+      const sameAgent = targetId === focusedAgentId;
+      const toggle = sameAgent && focusWasOnDetailsToggle
         ? matching.querySelector('.agent-details > summary')
         : null;
-      (toggle || matching).focus();
+      // Restoring focus must not undo the reader's own scrolling.
+      (toggle || matching.querySelector('.agent-select')).focus({ preventScroll: sameAgent });
     }
   }
 }
 
 function refreshElapsed() {
+  // Timers hold their last known values while the data is stale.
+  if (connection.stale) return;
   const now = Date.now();
   for (const element of list.querySelectorAll('[data-elapsed-since]')) {
     element.textContent = `Elapsed ${formatElapsed(now - Number(element.dataset.elapsedSince))}`;
@@ -309,18 +317,45 @@ async function fetchState() {
   return response.json();
 }
 
+function updateConnection(event) {
+  connection = advanceConnection(connection, event);
+  document.body.dataset.connection = connection.state;
+  document.body.dataset.stale = String(connection.stale);
+  const notice = connectionNotice(connection);
+  if (connectionStatus.textContent === notice) return;
+  connectionStatus.textContent = notice;
+  updateAgentListHeight();
+}
+
+// Anything that is not a snapshot is ignored so the last valid one stays visible.
+function receiveSnapshot(snapshot, sequence) {
+  if (!isMonitorSnapshot(snapshot)) return false;
+  applySnapshot(snapshot, sequence);
+  updateConnection({ type: 'snapshot' });
+  return true;
+}
+
+function showLoadFailure() {
+  if (connection.hasSnapshot) return;
+  emptyState.textContent = 'Unable to load monitor state.';
+  emptyState.hidden = false;
+}
+
 const initialUpdateSequence = ++localUpdateSequence;
 fetchState()
-  .then((snapshot) => applySnapshot(snapshot, initialUpdateSequence))
-  .catch(() => {
-    emptyState.textContent = 'Unable to load monitor state.';
-    emptyState.hidden = false;
-  });
+  .then((snapshot) => {
+    if (!receiveSnapshot(snapshot, initialUpdateSequence)) showLoadFailure();
+  })
+  .catch(showLoadFailure);
 
 const events = new EventSource('/api/events');
+events.addEventListener('open', () => updateConnection({ type: 'open' }));
+events.addEventListener('error', () => {
+  updateConnection({ type: 'error', closed: events.readyState === EventSource.CLOSED });
+});
 events.addEventListener('message', (event) => {
   try {
-    applySnapshot(JSON.parse(event.data));
+    receiveSnapshot(JSON.parse(event.data));
   } catch {
     // Keep the last valid state if an update is malformed.
   }

@@ -64,6 +64,43 @@ test('canvas runtime opens one instance, reports status, refreshes, and closes',
   );
 });
 
+test('runtime preserves error causes and logs start failures without secrets', async () => {
+  const startError = new Error('connect failed: password=hunter2');
+  const reportError = new Error('invalid test status');
+  class StubMonitor {
+    async attachSession(session) { if (session.fail) throw startError; }
+    close() {}
+    report() { throw reportError; }
+  }
+  class StubServer {
+    async start() { return 'http://127.0.0.1:4173/'; }
+    async close() {}
+  }
+  const lines = [];
+  const runtime = createCanvasRuntime({
+    AgentMonitor: StubMonitor,
+    MonitorServer: StubServer,
+    CanvasError: StubCanvasError,
+    log: (line) => lines.push(line),
+  });
+
+  await assert.rejects(
+    runtime.openInstance({ instanceId: 'broken', session: { fail: true } }),
+    (error) => error.cause === startError
+      && !Object.keys(error).includes('cause')
+      && !error.message.includes('hunter2'),
+  );
+  assert.deepEqual(lines, [
+    '[aro-agent-monitor] Monitor start failed: Error: connect failed: password=[redacted]',
+  ]);
+
+  await runtime.openInstance({ instanceId: 'ready', session: {} });
+  assert.throws(
+    () => runtime.actionHandlers.update_agent_status({ instanceId: 'ready', input: {} }),
+    (error) => error.code === 'invalid_status' && error.cause === reportError,
+  );
+});
+
 test('runtime converts report failures and opening failures into canvas errors', async () => {
   class FailingMonitor {
     seedCoordinator() {}

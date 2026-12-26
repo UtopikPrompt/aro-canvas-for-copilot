@@ -1,3 +1,5 @@
+import { isTerminalAgentStatus, normalizeAgentHierarchy } from './contract.js';
+
 export const EMPTY_UPDATE_ORDER = Object.freeze({
   updatedAt: Number.NEGATIVE_INFINITY,
   sequence: -1,
@@ -21,6 +23,66 @@ export function focusScrollBehavior(prefersReducedMotion) {
   return prefersReducedMotion ? 'auto' : 'smooth';
 }
 
+// Task text is rendered with textContent, so it needs no Markdown stripping:
+// identifiers such as `auth-token_v2.js` must survive unchanged.
+export function truncateCardText(value, maxLength = 100) {
+  if (typeof value !== 'string') return '';
+  const text = value.replace(/\s+/g, ' ').trim();
+  return text.length > maxLength
+    ? `${text.slice(0, maxLength - 1).trim()}…`
+    : text;
+}
+
+export function isMonitorSnapshot(value) {
+  return Array.isArray(value?.agents);
+}
+
+// Consecutive stream errors before a retrying connection reads as disconnected.
+export const RECONNECT_ATTEMPT_LIMIT = 3;
+
+export const INITIAL_CONNECTION = Object.freeze({
+  state: 'connecting',
+  failures: 0,
+  stale: false,
+  hasSnapshot: false,
+});
+
+const LOST_CONNECTION_STATES = new Set(['reconnecting', 'disconnected']);
+
+// Data is stale from the first stream error until a snapshot arrives over a
+// restored connection; reopening alone does not refresh what is on screen.
+export function advanceConnection(current, event) {
+  if (event.type === 'open') return { ...current, state: 'connected', failures: 0 };
+  if (event.type === 'snapshot') {
+    return { ...current, hasSnapshot: true, stale: LOST_CONNECTION_STATES.has(current.state) };
+  }
+  if (event.type !== 'error') return current;
+  const failures = current.failures + 1;
+  return {
+    ...current,
+    failures,
+    state: event.closed || failures >= RECONNECT_ATTEMPT_LIMIT ? 'disconnected' : 'reconnecting',
+    stale: current.hasSnapshot,
+  };
+}
+
+export function connectionNotice({ state, stale }) {
+  if (!LOST_CONNECTION_STATES.has(state)) return '';
+  const label = state === 'reconnecting' ? 'Reconnecting…' : 'Disconnected.';
+  return stale ? `${label} Showing last known state.` : label;
+}
+
+// When the focused agent leaves the list, keyboard focus moves to its nearest
+// surviving neighbor, preferring the next one, instead of the document body.
+export function focusTargetAgentId(previousIds, focusedId, nextIds) {
+  const available = new Set(nextIds);
+  if (available.has(focusedId)) return focusedId;
+  const index = previousIds.indexOf(focusedId);
+  if (index < 0) return '';
+  const neighbors = [...previousIds.slice(index + 1), ...previousIds.slice(0, index).reverse()];
+  return neighbors.find((agentId) => available.has(agentId)) ?? '';
+}
+
 export function agentListViewportHeight(viewportHeight, listTop, bottomInset = 16) {
   return Math.max(0, Math.floor(viewportHeight - listTop - bottomInset));
 }
@@ -29,27 +91,6 @@ export function visibleSelection(selectedAgentId, visibleAgents) {
   return visibleAgents.some((agent) => agent.agentId === selectedAgentId)
     ? selectedAgentId
     : '';
-}
-
-export function normalizeAgentHierarchy(agents) {
-  const records = Array.isArray(agents) ? agents : [];
-  const coordinator = records.find((agent) =>
-    typeof agent?.agentId === 'string'
-    && agent.agentId.trim().toLowerCase() === 'aro');
-  const coordinatorId = coordinator?.agentId;
-  if (!coordinatorId) return records;
-
-  return records.map((agent) => {
-    if (agent === coordinator || agent?.agentId === coordinatorId) {
-      const normalized = { ...agent, role: 'coordinator' };
-      delete normalized.parentAgentId;
-      return normalized;
-    }
-
-    return agent?.role === 'specialist' || agent?.role === 'judge'
-      ? { ...agent, parentAgentId: coordinatorId }
-      : agent;
-  });
 }
 
 export function agentHierarchy(agents) {
@@ -116,8 +157,6 @@ export function explicitAgentModel(agent) {
   return typeof model === 'string' && model.trim() ? model.trim() : '';
 }
 
-const TERMINAL_STATUSES = new Set(['completed', 'failed', 'cancelled']);
-
 export function formatElapsed(milliseconds) {
   const totalSeconds = Math.max(0, Math.floor((Number(milliseconds) || 0) / 1000));
   const hours = Math.floor(totalSeconds / 3600);
@@ -136,7 +175,7 @@ export function agentElapsed(agent, now = Date.now()) {
   if (agent.status === 'running') {
     return { live: true, since: startedAt, milliseconds: Math.max(0, now - startedAt) };
   }
-  if (!TERMINAL_STATUSES.has(agent.status)) return null;
+  if (!isTerminalAgentStatus(agent.status)) return null;
   const endedAt = Date.parse(agent.completedAt || agent.updatedAt);
   if (Number.isNaN(endedAt)) return null;
   return { live: false, since: startedAt, milliseconds: Math.max(0, endedAt - startedAt) };
