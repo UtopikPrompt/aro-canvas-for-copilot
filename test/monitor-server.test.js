@@ -143,6 +143,26 @@ test('MonitorServer stores status reports and serves the resulting snapshot', bo
   assert.deepEqual(state.json().agents.map(({ agentId }) => agentId), ['worker-1']);
 });
 
+test('MonitorServer exposes the repository plugin version to the canvas', bounded, async (t) => {
+  const manifest = JSON.parse(
+    await readFile(new URL('../plugin.json', import.meta.url), 'utf8'),
+  );
+  const { url } = await startServer(t);
+
+  const state = await send(url, '/api/state');
+  assert.equal(state.status, 200);
+  assert.equal(state.json().version, manifest.version);
+
+  const page = await send(url, '/');
+  assert.match(page.body.toString('utf8'), /id="plugin-version"/);
+  assert.match(
+    page.body.toString('utf8'),
+    /id="plugin-version"[^>]*><\/span>\s*<span id="updated-at"/,
+  );
+  const app = await send(url, '/app.js');
+  assert.match(app.body.toString('utf8'), /snapshot\.version/);
+});
+
 test('MonitorServer rejects invalid status requests without changing state', bounded, async (t) => {
   const lines = [];
   const { monitor, url } = await startServer(t, { log: (line) => lines.push(line) });

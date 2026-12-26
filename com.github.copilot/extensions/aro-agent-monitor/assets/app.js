@@ -26,6 +26,7 @@ const officeSummary = document.querySelector('#office-summary');
 const canvas = document.querySelector('#office-canvas');
 const officePanel = document.querySelector('.office-panel');
 const connectionStatus = document.querySelector('#connection-status');
+const pluginVersion = document.querySelector('#plugin-version');
 const openDetails = new Set();
 let selectedAgentId = '';
 let localUpdateSequence = 0;
@@ -107,6 +108,9 @@ function selectAgent(agentId, { focus = false } = {}) {
 function render(snapshot) {
   const allAgents = normalizeAgentHierarchy(snapshot.agents);
   const activeElement = document.activeElement;
+  const version = typeof snapshot.version === 'string' ? snapshot.version.trim() : '';
+  pluginVersion.textContent = version ? `v${version}` : '';
+  pluginVersion.hidden = !version;
   const focusedAgentId = list.contains(activeElement)
     ? activeElement.closest('[data-agent-id]')?.dataset.agentId
     : undefined;

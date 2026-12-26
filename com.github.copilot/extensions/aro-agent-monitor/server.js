@@ -1,6 +1,6 @@
 // The loopback HTTP server behind the canvas: snapshot API, event stream, static
 // assets, and preview tooling. Monitor state and event handling live in monitor.js.
-import { createReadStream, watch } from 'node:fs';
+import { createReadStream, readFileSync, watch } from 'node:fs';
 import { readFile, stat } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { fileURLToPath } from 'node:url';
@@ -8,6 +8,11 @@ import path from 'node:path';
 import { logInternalError, ValidationError } from './monitor.js';
 
 const assetRoot = path.join(path.dirname(fileURLToPath(import.meta.url)), 'assets');
+const pluginManifest = JSON.parse(
+  readFileSync(new URL('../../../plugin.json', import.meta.url), 'utf8'),
+);
+const pluginVersion =
+  typeof pluginManifest.version === 'string' ? pluginManifest.version.trim() : '';
 
 function sendJson(response, status, value) {
   response.writeHead(status, {
@@ -50,6 +55,7 @@ export class MonitorServer {
     this.assetWatcher = undefined;
     this.reloadTimer = undefined;
     this.previewController = options.previewController;
+    this.pluginVersion = pluginVersion;
     // stderr by default: extension stdout is reserved for the host protocol.
     this.log = options.log || console.error;
   }
@@ -106,7 +112,7 @@ export class MonitorServer {
         return;
       }
       if (request.method === 'GET' && url.pathname === '/api/state') {
-        sendJson(response, 200, this.monitor.snapshot());
+        sendJson(response, 200, this.#snapshotWithVersion(this.monitor.snapshot()));
         return;
       }
       if (request.method === 'GET' && url.pathname === '/api/events') {
@@ -164,7 +170,11 @@ export class MonitorServer {
           return;
         }
         try {
-          sendJson(response, 200, this.monitor.report(await readJson(request)));
+          sendJson(
+            response,
+            200,
+            this.#snapshotWithVersion(this.monitor.report(await readJson(request))),
+          );
         } catch (error) {
           if (error instanceof ValidationError) {
             sendJson(response, 400, { error: error.message });
@@ -186,6 +196,12 @@ export class MonitorServer {
     }
   }
 
+  #snapshotWithVersion(snapshot) {
+    return this.pluginVersion
+      ? { ...snapshot, version: this.pluginVersion }
+      : snapshot;
+  }
+
   #openEvents(response) {
     response.writeHead(200, {
       'Content-Type': 'text/event-stream',
@@ -195,7 +211,9 @@ export class MonitorServer {
     });
     this.clients.add(response);
     const unsubscribe = this.monitor.subscribe((value) => {
-      if (!response.destroyed) response.write(`data: ${JSON.stringify(value)}\n\n`);
+      if (!response.destroyed) {
+        response.write(`data: ${JSON.stringify(this.#snapshotWithVersion(value))}\n\n`);
+      }
     });
     const heartbeat = setInterval(() => {
       if (!response.destroyed) response.write(': keep-alive\n\n');
