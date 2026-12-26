@@ -20,6 +20,11 @@ export const OFFICE_WORKING_AREA_CROP = Object.freeze({
   width: OFFICE_WORKING_AREA_CROP_WIDTH,
   height: OFFICE_WORKING_AREA_CROP_HEIGHT,
 });
+export function connectorPulseProgress(now = 0) {
+  const progress = (Math.max(0, Number(now) || 0) % 1200) / 1200;
+  return (1 - Math.cos(progress * Math.PI * 2)) / 2;
+}
+
 export function officeViewportFor(
   viewportWidth,
   viewportHeight,
@@ -430,7 +435,24 @@ export const AGENT_PRESENCE_OFFSET_PX = 12;
 export const AGENT_PRESENCE_MIN_SCALE = 0.92;
 const ROBOT_TASK_EXECUTION_FRAME_STEP_MS = 600;
 const ROBOT_WALKING_FRAME_STEP_MS = 425;
+export const ROBOT_WALKING_STRIDE_PX = 80;
 export const ROBOT_ACTION_FRAME_STEP_MS = 180;
+export function walkingFrameIndexForDistance(distance, frameCount = 8) {
+  const count = Math.max(1, Math.floor(Number(frameCount) || 1));
+  const traveled = Math.max(0, Number(distance) || 0);
+  const strideDistance = traveled % ROBOT_WALKING_STRIDE_PX;
+  return Math.min(count - 1, Math.floor(strideDistance / ROBOT_WALKING_STRIDE_PX * count));
+}
+export function horizontalWalkBlendForDistance(distance, frameCount = 8) {
+  const count = Math.max(1, Math.floor(Number(frameCount) || 1));
+  const traveled = Math.max(0, Number(distance) || 0);
+  const strideDistance = traveled % ROBOT_WALKING_STRIDE_PX;
+  const exactIndex = strideDistance / ROBOT_WALKING_STRIDE_PX * count;
+  return {
+    index: Math.min(count - 1, Math.floor(exactIndex)),
+    blend: Math.max(0, Math.min(1, exactIndex - Math.floor(exactIndex))),
+  };
+}
 const ROBOT_STATUS_FRAMES = Object.freeze({
   idle: Object.freeze([0, 1, 2, 3]),
   TASK_EXECUTING: Object.freeze([4, 5, 6, 7]),
@@ -551,14 +573,23 @@ export function robotFrameFor(
 ) {
   const mode = characterRenderModeFor(status, moving, actionKind);
   if (mode === CHARACTER_RENDER_MODE.CHARACTER_WALKING) {
+    const direction = walkingDirectionForMovement(movement);
     const frames = ROBOT_STATUS_FRAMES[
-      `WALKING_${walkingDirectionForMovement(movement)}`
+      `WALKING_${direction}`
     ] || ROBOT_STATUS_FRAMES.WALKING_NORTH;
+    if (direction === 'EAST' || direction === 'WEST') {
+      return reducedMotion
+        ? frames[0]
+        : frames[
+          Math.floor(Math.max(0, now) / ROBOT_WALKING_FRAME_STEP_MS) % frames.length
+        ];
+    }
     return reducedMotion
       ? frames[0]
-      : frames[
-      Math.floor(Math.max(0, now) / ROBOT_WALKING_FRAME_STEP_MS) % frames.length
-      ];
+      : frames[walkingFrameIndexForDistance(
+        Number(movement?.traveledDistance ?? movement?.gaitPhase ?? 0),
+        frames.length,
+      )];
   }
   const actionSequence = actionFrameSequenceForKind(actionKind);
   if (mode === CHARACTER_RENDER_MODE.TASK_EXECUTING && actionSequence) {
@@ -1535,7 +1566,18 @@ export function createAgentMovementState(agent, homeTarget, position = homeTarge
     dispatchReservation: null,
     x: Number(position?.x ?? homeTarget.x),
     y: Number(position?.y ?? homeTarget.y),
+    traveledDistance: 0,
+    gaitPhase: 0,
+    gaitMoving: false,
+    direction: 'north',
+    routeKey: '',
   };
+}
+
+function restartGait(state, routeKey) {
+  state.routeKey = routeKey;
+  state.traveledDistance = 0;
+  state.gaitPhase = 0;
 }
 
 export function transitionAgentMovement(
@@ -1595,6 +1637,7 @@ export function transitionAgentMovement(
     state.queue = [];
   } else if (failureEntered) {
     const diagnostic = nearestDiagnosticPointFor(state);
+    restartGait(state, 'diagnostic');
     state.phase = 'diagnostic-outbound';
     state.target = movementTarget(diagnostic, 'diagnostic-outbound');
     state.queue = [movementTarget(diagnostic, 'diagnostic', 0)];
@@ -1613,6 +1656,7 @@ export function transitionAgentMovement(
       && Number.isFinite(Number(dispatchTarget.x))
       && Number.isFinite(Number(dispatchTarget.y))
     ) {
+      restartGait(state, 'dispatch');
       state.phase = 'dispatch-outbound';
       state.target = movementTarget(dispatchTarget, 'dispatch-outbound');
       state.queue = [
@@ -1641,6 +1685,8 @@ export function transitionAgentMovement(
   } else if (childRunning) {
     const waypoint = sharedCollaborationWaypoint(parent, state, homeTarget);
     if (waypoint) {
+      const routeKey = `parent:${agent.parentAgentId}`;
+      if (state.routeKey !== routeKey) restartGait(state, routeKey);
       state.phase = 'parent-follow';
       state.target = movementTarget(waypoint, 'parent-follow');
       state.queue = [];
@@ -1649,6 +1695,7 @@ export function transitionAgentMovement(
     const station = toolStationTargetFor(agent, homeTarget);
     state.lastToolKey = toolKey;
     state.actionStartedAt = Number(now) || 0;
+    restartGait(state, `tool:${toolKey}`);
     state.phase = 'tool-outbound';
     state.target = movementTarget(station, 'tool-active');
     state.queue = [];
@@ -1696,6 +1743,7 @@ export function advanceAgentMovement(movement, now, deltaMs) {
   const target = state.target;
 
   if (state.phase === 'dispatch-attention') {
+    state.gaitMoving = false;
     const holdMs = Number(state.target?.holdMs) || DISPATCH_VISIT_DURATION_MS;
     if (timestamp - state.phaseStartedAt >= holdMs) {
       state.target = state.queue.shift() || movementTarget(state.homeTarget, 'domain');
@@ -1707,13 +1755,31 @@ export function advanceAgentMovement(movement, now, deltaMs) {
   if (
     ['diagnostic', 'tool-active', 'idle', 'frozen', 'dispatch-deferred']
       .includes(state.phase)
-  ) return state;
+  ) {
+    state.gaitMoving = false;
+    return state;
+  }
+
+  // Derive the heading before moving; arrival collapses the movement vector.
+  state.direction = walkingDirectionForMovement(state);
+  state.gaitMoving = [
+    'dispatch-outbound',
+    'dispatch-return',
+    'diagnostic-outbound',
+    'parent-follow',
+    'parent-return',
+    'tool-outbound',
+    'tool-return',
+  ].includes(state.phase);
 
   const distance = Math.hypot(target.x - state.x, target.y - state.y);
   const step = AGENT_MOVEMENT_SPEED_PX_PER_SECOND * elapsed / 1000;
   if (distance <= Math.max(0.5, step)) {
+    const actualDelta = Math.hypot(target.x - state.x, target.y - state.y);
     state.x = target.x;
     state.y = target.y;
+    state.traveledDistance = Number(state.traveledDistance || 0) + actualDelta;
+    state.gaitPhase = state.traveledDistance % ROBOT_WALKING_STRIDE_PX;
     state.target = state.queue.shift()
       || movementTarget(
         state.target,
@@ -1728,11 +1794,25 @@ export function advanceAgentMovement(movement, now, deltaMs) {
     } else if (state.phase === 'diagnostic') {
       state.queue = [];
     }
+    state.gaitMoving = [
+      'dispatch-outbound',
+      'dispatch-return',
+      'diagnostic-outbound',
+      'parent-follow',
+      'parent-return',
+      'tool-outbound',
+      'tool-return',
+    ].includes(state.phase);
     return state;
   }
   if (step > 0) {
+    const oldX = state.x;
+    const oldY = state.y;
     state.x += (target.x - state.x) / distance * step;
     state.y += (target.y - state.y) / distance * step;
+    const actualDelta = Math.hypot(state.x - oldX, state.y - oldY);
+    state.traveledDistance = Number(state.traveledDistance || 0) + actualDelta;
+    state.gaitPhase = state.traveledDistance % ROBOT_WALKING_STRIDE_PX;
   }
   return state;
 }
@@ -1745,21 +1825,20 @@ export function movementPoseFor(state) {
 }
 
 export function walkingDirectionForMovement(state) {
-  const direction = String(
-    state?.direction || state?.movementDirection || '',
-  ).toLowerCase();
-  if (['north', 'south', 'east', 'west'].includes(direction)) {
-    return direction.toUpperCase();
-  }
   const dx = Number.isFinite(Number(state?.dx))
     ? Number(state.dx)
     : Number(state?.target?.x) - Number(state?.x);
   const dy = Number.isFinite(Number(state?.dy))
     ? Number(state.dy)
     : Number(state?.target?.y) - Number(state?.y);
-  if (!Number.isFinite(dx) || !Number.isFinite(dy)) return 'NORTH';
-  if (Math.abs(dx) >= Math.abs(dy)) return dx < 0 ? 'WEST' : 'EAST';
-  return dy < 0 ? 'NORTH' : 'SOUTH';
+  if (Number.isFinite(dx) && Number.isFinite(dy) && (dx || dy)) {
+    if (Math.abs(dx) >= Math.abs(dy)) return dx < 0 ? 'WEST' : 'EAST';
+    return dy < 0 ? 'NORTH' : 'SOUTH';
+  }
+  const stored = String(
+    state?.direction || state?.movementDirection || '',
+  ).toUpperCase();
+  return ['NORTH', 'SOUTH', 'EAST', 'WEST'].includes(stored) ? stored : 'NORTH';
 }
 
 export function facingDirectionFor(currentX, targetX, previousDirection = 1) {
@@ -3341,8 +3420,7 @@ export class WorkflowOffice {
   }
 
   #drawConnectorPulse(start, end, now, color) {
-    const progress = (Math.max(0, Number(now) || 0) % 1200) / 1200;
-    const outward = progress <= 0.5 ? progress * 2 : (1 - progress) * 2;
+    const outward = connectorPulseProgress(now);
     const x = start.x + (end.x - start.x) * outward;
     const y = start.y + (end.y - start.y) * outward;
     const context = this.context;
@@ -3474,12 +3552,16 @@ export class WorkflowOffice {
     const presentation = statusPresentation(record.status);
     const presence = agentPresenceAt(record.presence, now, this.reducedMotion);
     const role = characterRoleForAgent(record.agent);
+    const walkingDirection = moving
+      ? walkingDirectionForMovement(record.movement)
+      : '';
+    const horizontalWalking = walkingDirection === 'EAST' || walkingDirection === 'WEST';
     context.save();
     context.globalAlpha = presence.opacity;
     const x = record.x;
     const y = record.y
       + presence.offsetY
-      + (moving && !this.reducedMotion ? Math.sin(now / 90) * 2 : 0);
+      + (moving && !horizontalWalking && !this.reducedMotion ? Math.sin(now / 90) * 2 : 0);
     const renderScale = perspectiveScaleForY(y, role) * presence.scale;
     const spriteRenderScale = renderScale * CHARACTER_RENDER_SCALE;
     const labelScale = labelScaleForAgent(role, y);
@@ -3861,32 +3943,60 @@ export class WorkflowOffice {
     );
     if (!destination) return false;
     context.save();
-    const inheritedAlpha = context.globalAlpha;
-    const bakedAlpha = robotLifecycleFrameBakedAlphaFor(frame);
-    context.globalAlpha = inheritedAlpha / bakedAlpha;
-    context.imageSmoothingEnabled = true;
-    context.imageSmoothingQuality = 'high';
-    context.shadowColor = coordinator ? '#65fff0' : presentation.color;
-    context.shadowBlur = coordinator
-      ? (record.agent.agentId === this.selectedId ? 26 : 16)
-      : (record.agent.agentId === this.selectedId ? 18 : 8);
     const facing = moving ? 1 : (record.facingDirection < 0 ? -1 : 1);
-    context.translate(
-      facing < 0 ? destination.left + destination.width : destination.left,
-      destination.top,
-    );
-    context.scale(facing, 1);
-    context.drawImage(
-      sprite.image,
-      cellLeft + visible.x,
-      cellTop + visible.y,
-      visible.width,
-      visible.height,
-      0,
-      0,
-      destination.width,
-      destination.height,
-    );
+    const drawFrame = (spriteFrame) => {
+      const nextCell = robotCellGeometryFor(role, spriteFrame);
+      const nextSprite = this.robotSpriteAssets.get(nextCell.asset);
+      if (!nextSprite) {
+        this.#loadRobotSpriteAsset(nextCell.asset);
+        return null;
+      }
+      const nextColumnCount = nextSprite.columns;
+      const nextVisible = nextSprite.bounds[row * nextColumnCount + nextCell.column];
+      const nextBody = nextSprite.bodyBounds[row * nextColumnCount + nextCell.column];
+      if (!nextVisible || !nextBody) return null;
+      const nextDestination = spriteBodyDestinationFor(
+        nextVisible,
+        nextBody,
+        anchor.x,
+        anchor.y + bob * perspectiveScale,
+        ROBOT_BODY_DESTINATION_HEIGHT,
+        nextBody.height,
+        perspectiveScale,
+      );
+      if (!nextDestination) return null;
+
+      context.save();
+      const inheritedAlpha = context.globalAlpha;
+      const bakedAlpha = robotLifecycleFrameBakedAlphaFor(spriteFrame);
+      context.globalAlpha = inheritedAlpha / bakedAlpha;
+      context.imageSmoothingEnabled = true;
+      context.imageSmoothingQuality = 'high';
+      context.shadowColor = coordinator ? '#65fff0' : presentation.color;
+      context.shadowBlur = coordinator
+        ? (record.agent.agentId === this.selectedId ? 26 : 16)
+        : (record.agent.agentId === this.selectedId ? 18 : 8);
+      context.translate(
+        facing < 0 ? nextDestination.left + nextDestination.width : nextDestination.left,
+        nextDestination.top,
+      );
+      context.scale(facing, 1);
+      context.drawImage(
+        nextSprite.image,
+        nextCell.left + nextVisible.x,
+        nextCell.top + nextVisible.y,
+        nextVisible.width,
+        nextVisible.height,
+        0,
+        0,
+        nextDestination.width,
+        nextDestination.height,
+      );
+      context.restore();
+      return nextDestination;
+    };
+
+    drawFrame(frame);
     context.restore();
     return {
       left: destination.left,

@@ -592,6 +592,47 @@ summary {
   }
 }
 
+@media (min-width: 32.0625rem) {
+  main {
+    display: flex;
+    height: 100vh;
+    flex-direction: column;
+  }
+
+  main > .office-panel {
+    flex: 0 0 auto;
+  }
+
+  main > .office-panel + section {
+    display: flex;
+    min-height: 0;
+    flex: 1 1 auto;
+    flex-direction: column;
+  }
+
+  .canvas-wrap {
+    height: min(60vh, calc(100vh - 12rem));
+    min-height: 12rem;
+    max-height: none;
+    aspect-ratio: auto;
+  }
+
+  .section-heading,
+  #empty-state {
+    flex: 0 0 auto;
+  }
+
+  .agent-list {
+    min-height: 0;
+    flex: 1 1 auto;
+    max-height: none;
+  }
+
+  body:has(> #aro-preview-controls) .agent-list {
+    margin-bottom: 6rem;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
